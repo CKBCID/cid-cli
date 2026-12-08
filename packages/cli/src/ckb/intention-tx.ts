@@ -148,10 +148,14 @@ export function buildUnsignedTxSkeleton(input: {
   };
 }
 
-function parseDepIndex(index: number | string): number {
+/** Parse a cell_dep outpoint index from decimal or `0x`-prefixed hex. */
+export function parseDepIndex(index: number | string): number {
   if (typeof index === "number") return index;
-  if (index.startsWith("0x")) return Number.parseInt(index.slice(2), 16);
-  return Number.parseInt(index, 10);
+  const raw = String(index).trim();
+  if (raw.startsWith("0x") || raw.startsWith("0X")) {
+    return Number.parseInt(raw.slice(2), 16);
+  }
+  return Number.parseInt(raw, 10);
 }
 
 /** Occupied capacity in shannons for an empty-data, type-less cell with the given lock. */

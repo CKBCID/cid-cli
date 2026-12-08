@@ -10,6 +10,7 @@ import { loadConfig, type GlobalOpts } from "../config.js";
 import {
   buildLockArgs,
   buildUnsignedTxSkeleton,
+  parseDepIndex,
   sendIntentionTestnet,
   userLockFromLumos,
 } from "../ckb/intention-tx.js";
@@ -128,10 +129,7 @@ export function registerIntentionCommands(parent: Command, getGlobals: () => Glo
           cidLockDep: config.cidLockDep
             ? {
                 txHash: config.cidLockDep.txHash,
-                index:
-                  typeof config.cidLockDep.index === "number"
-                    ? config.cidLockDep.index
-                    : Number.parseInt(String(config.cidLockDep.index), 10),
+                index: parseDepIndex(config.cidLockDep.index),
               }
             : undefined,
         });

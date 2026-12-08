@@ -1,0 +1,8 @@
+network: testnet
+rpcUrl: https://testnet.ckb.dev/rpc
+cidLock:
+  codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326"
+  hashType: type
+processTypeHash: "0x0000000000000000000000000000000000000000000000000000000000000042"
+defaultPlugin: blindbox
+intentionCapacity: "60000000000"

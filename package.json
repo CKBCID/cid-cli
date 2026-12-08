@@ -1,0 +1,16 @@
+{
+  "name": "ckb-cid-cli",
+  "private": true,
+  "version": "0.1.0",
+  "description": "CID developer CLI monorepo (@ckb-cid/cli)",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "build": "pnpm -r run build",
+    "test": "pnpm -r run test",
+    "cid": "pnpm --filter @ckb-cid/cli exec node ./dist/index.js",
+    "lint": "pnpm -r run build"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

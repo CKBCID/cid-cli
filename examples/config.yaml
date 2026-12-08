@@ -1,0 +1,18 @@
+# Example CID CLI config — copy to ~/.cid/config.yaml and edit.
+network: testnet
+rpcUrl: https://testnet.ckb.dev/rpc
+
+cidLock:
+  codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326"
+  hashType: type
+
+cidLockDep:
+  txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
+  index: 0
+
+# Required for intention encode/send — set to your Process state cell TYPE_ID script hash.
+# Do not leave an all-zero placeholder; send rejects 0x00…00.
+# processTypeHash: "0x…"
+sequencerUrl: http://127.0.0.1:9101
+defaultPlugin: blindbox
+intentionCapacity: "60000000000"

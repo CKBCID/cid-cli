@@ -6,8 +6,9 @@ This document describes how to publish the `@ckb-cid/*` packages to npm.
 
 1. You must be a member of the `@ckb-cid` npm organization
 2. You must be authenticated: `npm login`
-3. All tests must pass: `pnpm test`
-4. All packages must be built: `pnpm build`
+3. Working directory must be clean (committed changes on `main`)
+4. All tests must pass: `pnpm test`
+5. All packages must be built: `pnpm build`
 
 ## Package Dependencies
 
@@ -21,51 +22,37 @@ The packages have the following dependency chain:
 @ckb-cid/cli (depends on intention + payload-blindbox)
 ```
 
-## Publish Order
+## Publishing from a Clean Build
 
-**IMPORTANT**: Packages must be published in dependency order to ensure `workspace:*` protocol dependencies are properly resolved to real versions on npm.
-
-### 1. Publish `@ckb-cid/intention` first
+**Use pnpm's recursive publish** — it automatically handles `workspace:*` → version conversion and publishes in dependency order:
 
 ```bash
-cd packages/intention
-npm publish
+# From repo root on main branch with clean working tree
+git checkout main
+git pull
+pnpm install
+pnpm build
+pnpm test
+pnpm publish -r --access public
 ```
 
-### 2. Update `payload-blindbox` dependency and publish
+**What this does:**
+- `-r` publishes all workspace packages recursively in dependency order
+- `--access public` ensures scoped packages are publicly accessible  
+- pnpm automatically converts `workspace:*` to the actual version during publish
+- Each package's `prepack` script ensures `dist/` is built
+
+**WARNING**: Do NOT use `npm publish` directly — npm does not rewrite `workspace:*` dependencies and will ship broken packages. Always use `pnpm publish -r`.
+
+## CI / Detached HEAD
+
+For CI environments or detached HEAD states where git checks would fail:
 
 ```bash
-cd ../payload-blindbox
-# Edit package.json: change "@ckb-cid/intention": "workspace:*" to "@ckb-cid/intention": "0.1.0"
-npm publish
-# Revert package.json: restore "workspace:*" for local development
-```
-
-### 3. Update `cli` dependencies and publish
-
-```bash
-cd ../cli
-# Edit package.json: change both workspace:* deps to real versions:
-#   "@ckb-cid/intention": "0.1.0"
-#   "@ckb-cid/payload-blindbox": "0.1.0"
-npm publish
-# Revert package.json: restore "workspace:*" for local development
-```
-
-## Automated Publish with pnpm
-
-Alternatively, use pnpm's built-in publish workflow which handles `workspace:*` → version conversion automatically:
-
-```bash
-# From repo root, publish all packages in dependency order
 pnpm publish -r --access public --no-git-checks
 ```
 
-**Notes:**
-- `-r` publishes all workspace packages recursively in dependency order
-- `--access public` ensures scoped packages are publicly accessible
-- `--no-git-checks` skips git checks (useful for CI)
-- pnpm automatically converts `workspace:*` to the actual version during publish
+Only use `--no-git-checks` when necessary — the default git checks prevent accidental publishes from dirty trees.
 
 ## Post-publish
 
@@ -81,22 +68,21 @@ npm view @ckb-cid/cli
 
 Before publishing a new version:
 
-1. Update version in each package's `package.json`
-2. Follow the publish order above
-3. Tag the release: `git tag v0.1.0 && git push origin v0.1.0`
+1. Update version in each package's `package.json` to the new version
+2. Commit: `git commit -am "Bump version to X.Y.Z"`
+3. Tag: `git tag vX.Y.Z && git push origin main --tags`
+4. Publish: `pnpm publish -r --access public`
 
 ## Troubleshooting
 
-### "workspace:* is not a valid version"
-
-This means you tried to publish without converting `workspace:*` to a real version. Either:
-- Use `pnpm publish -r` which handles this automatically, or
-- Manually edit package.json to replace `workspace:*` with the real version before publishing
-
 ### "Package not found" during publish
 
-Ensure you've published dependencies first. For example, `@ckb-cid/cli` cannot be published until both `intention` and `payload-blindbox` are available on npm.
+Ensure you've published dependencies first. `pnpm publish -r` handles this automatically by publishing in dependency order (intention → payload-blindbox → cli).
 
 ### "403 Forbidden" or "You must be logged in"
 
 Run `npm login` to authenticate, and ensure you're a member of the `@ckb-cid` npm organization.
+
+### Missing `dist/` directory
+
+Each package's `prepack` script runs `pnpm build` automatically. If you see errors about missing files, ensure TypeScript compilation succeeds first.

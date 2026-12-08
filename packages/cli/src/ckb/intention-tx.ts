@@ -4,6 +4,14 @@ import { BI } from "@ckb-lumos/bi";
 import { getConfig } from "@ckb-lumos/config-manager";
 import { key } from "@ckb-lumos/hd";
 import {
+  createTransactionFromSkeleton,
+  minimalCellCapacity,
+  sealTransaction,
+  TransactionSkeleton,
+  type TransactionSkeletonType,
+} from "@ckb-lumos/helpers";
+import { secp256k1Blake160 } from "@ckb-lumos/common-scripts";
+import {
   bytesToHex,
   createCidArgs,
   encodeCidArgs,
@@ -111,9 +119,13 @@ export function buildUnsignedTxSkeleton(input: {
     const inCap = BigInt(input.funding.capacity);
     const intentionCap = BigInt(input.encoded.intentionCapacity);
     const change = inCap - intentionCap - fee;
-    if (change < 61_00000000n) {
+    const changeDust = minimalCellCapacity({
+      cellOutput: { capacity: "0x0", lock: input.changeLock },
+      data: "0x",
+    });
+    if (change < changeDust) {
       throw new CliError(
-        `funding capacity too small for intention+fee+change (in=${inCap}, intention=${intentionCap}, fee=${fee})`,
+        `funding capacity too small for intention+fee+change (in=${inCap}, intention=${intentionCap}, fee=${fee}, changeDust=${changeDust})`,
       );
     }
     outputs.push({
@@ -142,7 +154,34 @@ function parseDepIndex(index: number | string): number {
   return Number.parseInt(index, 10);
 }
 
-async function collectSecpCells(rpc: CkbRpc, lock: Script, need: bigint): Promise<Cell[]> {
+/** Occupied capacity in shannons for an empty-data, type-less cell with the given lock. */
+export function occupiedCapacityShannons(lock: Script, data: HexString = "0x"): bigint {
+  return minimalCellCapacity({
+    cellOutput: { capacity: "0x0", lock },
+    data,
+  });
+}
+
+/** Fail instead of silently raising the requested Intention amount. */
+export function assertIntentionCapacity(intentionCap: bigint, intentionLock: Script): void {
+  const minCap = occupiedCapacityShannons(intentionLock);
+  if (intentionCap < minCap) {
+    throw new CliError(
+      `intention capacity ${intentionCap} is below occupied minimum ${minCap}; increase intentionCapacity / --capacity`,
+    );
+  }
+}
+
+/**
+ * Collect pure-CKB secp cells under `lock` until `need` shannons are available.
+ * Follows the indexer cursor across pages (does not stop after the first 100 rows).
+ */
+export async function collectSecpCells(
+  rpc: CkbRpc,
+  lock: Script,
+  need: bigint,
+  pageLimitHex = "0x64",
+): Promise<Cell[]> {
   const searchKey = {
     script: {
       code_hash: lock.codeHash,
@@ -155,48 +194,59 @@ async function collectSecpCells(rpc: CkbRpc, lock: Script, need: bigint): Promis
     },
   };
 
-  let page;
-  try {
-    page = await rpc.getCells(searchKey, "asc", "0x64");
-  } catch {
-    throw new CliError(
-      "indexer get_cells failed — provide an RPC with indexer support, or use `cid intention encode` and sign externally",
-    );
-  }
-
   const cells: Cell[] = [];
   let sum = 0n;
-  for (const obj of page.objects) {
-    if (obj.output.type) continue;
-    if (obj.output_data !== "0x" && obj.output_data !== "") continue;
-    const cellLock: Script = {
-      codeHash: obj.output.lock.code_hash,
-      hashType: obj.output.lock.hash_type as Script["hashType"],
-      args: obj.output.lock.args,
-    };
-    cells.push({
-      cellOutput: {
-        capacity: obj.output.capacity,
-        lock: cellLock,
-      },
-      data: obj.output_data || "0x",
-      outPoint: {
-        txHash: obj.out_point.tx_hash,
-        index: obj.out_point.index,
-      },
-    });
-    sum += BI.from(obj.output.capacity).toBigInt();
-    if (sum >= need) {
-      return cells;
-    }
-  }
-  throw new CliError(`insufficient pure-CKB capacity under lock (have ${sum}, need ${need})`);
-}
+  let after: string | undefined;
+  const limit = Number.parseInt(pageLimitHex.slice(2), 16);
 
-function occupiedCapacity(lock: Script, data: HexString = "0x"): bigint {
-  const packed = blockchain.CellOutput.pack({ capacity: "0x0", lock });
-  const dataBytes = hexToBytes(data);
-  return BigInt(packed.byteLength + dataBytes.length) * 100000000n;
+  for (;;) {
+    let page;
+    try {
+      page = await rpc.getCells(searchKey, "asc", pageLimitHex, after);
+    } catch {
+      throw new CliError(
+        "indexer get_cells failed — provide an RPC with indexer support, or use `cid intention encode` and sign externally",
+      );
+    }
+
+    const objects = page.objects ?? [];
+    for (const obj of objects) {
+      if (obj.output.type) continue;
+      if (obj.output_data !== "0x" && obj.output_data !== "") continue;
+      const cellLock: Script = {
+        codeHash: obj.output.lock.code_hash,
+        hashType: obj.output.lock.hash_type as Script["hashType"],
+        args: obj.output.lock.args,
+      };
+      cells.push({
+        cellOutput: {
+          capacity: obj.output.capacity,
+          lock: cellLock,
+        },
+        data: obj.output_data || "0x",
+        outPoint: {
+          txHash: obj.out_point.tx_hash,
+          index: obj.out_point.index,
+        },
+      });
+      sum += BI.from(obj.output.capacity).toBigInt();
+      if (sum >= need) {
+        return cells;
+      }
+    }
+
+    // Full page ⇒ follow last_cursor; short/empty page ⇒ exhausted.
+    if (objects.length < limit) {
+      break;
+    }
+    const next = page.last_cursor;
+    if (!next || next === after) {
+      break;
+    }
+    after = next;
+  }
+
+  throw new CliError(`insufficient pure-CKB capacity under lock (have ${sum}, need ${need})`);
 }
 
 /** Lumos uses camelCase (`depGroup`); CKB JSON-RPC expects snake_case (`dep_group`). */
@@ -232,6 +282,78 @@ export function toRpcTx(tx: Transaction): Record<string, unknown> {
     outputs_data: tx.outputsData,
     witnesses: tx.witnesses,
   };
+}
+
+const SECP_LOCK_PLACEHOLDER = ("0x" + "00".repeat(65)) as HexString;
+
+/**
+ * Build a TransactionSkeleton for a pure-CKB Intention create tx and prepare
+ * secp256k1_blake160 sighash-all signing entries (message commits to tx hash +
+ * zeroed first witness + remaining group/extra witnesses).
+ */
+export function buildSignedIntentionSkeleton(input: {
+  inputs: Cell[];
+  intentionLock: Script;
+  intentionCapacity: bigint;
+  changeLock: Script;
+  changeCapacity: bigint;
+  cellDeps: CellDep[];
+}): { skeleton: TransactionSkeletonType; message: HexString; rawTxHash: HexString } {
+  let skeleton = TransactionSkeleton();
+  skeleton = skeleton.update("cellDeps", (deps) => deps.push(...input.cellDeps));
+  skeleton = skeleton.update("inputs", (cells) => cells.push(...input.inputs));
+  skeleton = skeleton.update("outputs", (outs) =>
+    outs.push(
+      {
+        cellOutput: {
+          capacity: toHexUint(input.intentionCapacity),
+          lock: input.intentionLock,
+        },
+        data: "0x",
+      },
+      {
+        cellOutput: {
+          capacity: toHexUint(input.changeCapacity),
+          lock: input.changeLock,
+        },
+        data: "0x",
+      },
+    ),
+  );
+
+  // One witness per input; first gets the 65-byte lock placeholder for sighash-all.
+  const witnesses: HexString[] = input.inputs.map(() => "0x");
+  witnesses[0] = bytesToHex(
+    new Uint8Array(
+      blockchain.WitnessArgs.pack({
+        lock: SECP_LOCK_PLACEHOLDER,
+      }),
+    ),
+  );
+  skeleton = skeleton.update("witnesses", (w) => w.push(...witnesses));
+
+  skeleton = secp256k1Blake160.prepareSigningEntries(skeleton);
+  const entry = skeleton.get("signingEntries").get(0);
+  if (!entry) {
+    throw new CliError("missing secp256k1 signing entry after prepareSigningEntries");
+  }
+
+  const rawTx = createTransactionFromSkeleton(skeleton);
+  const rawTxHash = utils.ckbHash(blockchain.RawTransaction.pack(rawTx));
+  return { skeleton, message: entry.message, rawTxHash };
+}
+
+/** Sign a prepared Intention skeleton with a secp256k1 privkey (offline / tests). */
+export function signIntentionSkeleton(
+  skeleton: TransactionSkeletonType,
+  privkey: HexString,
+): Transaction {
+  const entries = skeleton.get("signingEntries");
+  if (entries.size === 0) {
+    throw new CliError("no signing entries — call buildSignedIntentionSkeleton first");
+  }
+  const signatures = entries.map((e) => key.signRecoverable(e.message, privkey)).toArray();
+  return sealTransaction(skeleton, signatures);
 }
 
 /**
@@ -270,14 +392,12 @@ export async function sendIntentionTestnet(opts: {
     args: opts.encoded.cidLock.args,
   };
 
-  let intentionCap = BigInt(opts.encoded.intentionCapacity);
-  const minCap = occupiedCapacity(intentionLock) + 1n;
-  if (intentionCap < minCap) {
-    intentionCap = minCap;
-  }
+  const intentionCap = BigInt(opts.encoded.intentionCapacity);
+  assertIntentionCapacity(intentionCap, intentionLock);
 
   const fee = opts.feeShannons ?? 100000n;
-  const need = intentionCap + fee + 61_00000000n;
+  const changeDust = occupiedCapacityShannons(userLock);
+  const need = intentionCap + fee + changeDust;
   const inputs = await collectSecpCells(rpc, userLock, need);
 
   const config = getConfig();
@@ -303,47 +423,19 @@ export async function sendIntentionTestnet(opts: {
 
   const inputCap = inputs.reduce((s, c) => s + BI.from(c.cellOutput.capacity).toBigInt(), 0n);
   const change = inputCap - intentionCap - fee;
-  if (change < 61_00000000n) {
+  if (change < changeDust) {
     throw new CliError("change below dust after fee");
   }
 
-  const tx: Transaction = {
-    version: "0x0",
+  const { skeleton } = buildSignedIntentionSkeleton({
+    inputs,
+    intentionLock,
+    intentionCapacity: intentionCap,
+    changeLock: userLock,
+    changeCapacity: change,
     cellDeps,
-    headerDeps: [],
-    inputs: inputs.map((c) => ({
-      previousOutput: c.outPoint!,
-      since: "0x0",
-    })),
-    outputs: [
-      {
-        capacity: toHexUint(intentionCap),
-        lock: intentionLock,
-      },
-      {
-        capacity: toHexUint(change),
-        lock: userLock,
-      },
-    ],
-    outputsData: ["0x", "0x"],
-    witnesses: inputs.map(() => "0x"),
-  };
-
-  // Omit inputType/outputType so BytesOpt stays None (matches common lumos signing).
-  const witnessArgs = {
-    lock: ("0x" + "00".repeat(65)) as HexString,
-  };
-  tx.witnesses[0] = bytesToHex(new Uint8Array(blockchain.WitnessArgs.pack(witnessArgs)));
-
-  const txHash = utils.ckbHash(blockchain.RawTransaction.pack(tx));
-  const signature = key.signRecoverable(txHash, privkey);
-  tx.witnesses[0] = bytesToHex(
-    new Uint8Array(
-      blockchain.WitnessArgs.pack({
-        lock: signature,
-      }),
-    ),
-  );
+  });
+  const tx = signIntentionSkeleton(skeleton, privkey);
 
   const hash = await rpc.sendTransaction(toRpcTx(tx), "passthrough");
   return { txHash: hash };

@@ -55,6 +55,7 @@ export class CkbRpc {
     searchKey: unknown,
     order: "asc" | "desc" = "asc",
     limit = "0x64",
+    after?: string,
   ): Promise<{
     objects: Array<{
       out_point: { tx_hash: string; index: string };
@@ -65,9 +66,14 @@ export class CkbRpc {
       };
       output_data: string;
     }>;
+    last_cursor?: string;
   }> {
     // Prefer indexer module method name used by ckb-indexer / light client bridges.
-    return this.call("get_cells", [searchKey, order, limit]);
+    const params: unknown[] = [searchKey, order, limit];
+    if (after !== undefined) {
+      params.push(after);
+    }
+    return this.call("get_cells", params);
   }
 
   sendTransaction(tx: unknown, outputsValidator: "passthrough" | "default" = "passthrough"): Promise<string> {

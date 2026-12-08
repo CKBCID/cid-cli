@@ -80,26 +80,50 @@ export async function queryIntentionStatus(
     throw new CliError(`tx has no output index ${index}`);
   }
 
+  const lockMatchesCid =
+    out.lock.code_hash.toLowerCase() === config.cidLock.codeHash.toLowerCase() &&
+    out.lock.hash_type === config.cidLock.hashType;
+
   let intention: IntentionStatusResult["intention"];
-  try {
-    const args = decodeCidArgs(hexToBytes(out.lock.args));
-    intention = {
-      processTypeHash: bytesToHex(args.processTypeHash),
-      version: args.entry.version,
-      userLock: {
-        code_hash: bytesToHex(args.entry.userLock.codeHash),
-        hash_type: args.entry.userLock.hashType,
-        args: bytesToHex(args.entry.userLock.args),
-      },
-      payloadLen: args.entry.payload.data.length,
-    };
-  } catch {
-    notes.push("output lock args did not decode as CID v0.1 (may not be an Intention)");
+  let argsDecoded = false;
+  if (!lockMatchesCid) {
+    notes.push(
+      "output lock does not match configured cidLock (codeHash/hashType) — not classified as a CID Intention",
+    );
+  } else {
+    try {
+      const args = decodeCidArgs(hexToBytes(out.lock.args));
+      intention = {
+        processTypeHash: bytesToHex(args.processTypeHash),
+        version: args.entry.version,
+        userLock: {
+          code_hash: bytesToHex(args.entry.userLock.codeHash),
+          hash_type: args.entry.userLock.hashType,
+          args: bytesToHex(args.entry.userLock.args),
+        },
+        payloadLen: args.entry.payload.data.length,
+      };
+      argsDecoded = true;
+    } catch {
+      notes.push("output lock args did not decode as CID v0.1 — not classified as a CID Intention");
+    }
   }
+
+  const isCidIntention = lockMatchesCid && argsDecoded;
 
   const live = await rpc.getLiveCell({ tx_hash: txHash, index: toHexUint(index) }, false);
 
   if (live.status === "live") {
+    if (!isCidIntention) {
+      return {
+        txHash,
+        outputIndex: index,
+        lifecycle: "ambiguous",
+        txStatus: status,
+        blockNumber: tx.tx_status.block_number,
+        notes: [...notes, "cell is live on-chain but is not a valid CID Intention under this config"],
+      };
+    }
     return {
       txHash,
       outputIndex: index,
@@ -112,6 +136,19 @@ export async function queryIntentionStatus(
   }
 
   if (live.status === "unknown") {
+    if (!isCidIntention) {
+      return {
+        txHash,
+        outputIndex: index,
+        lifecycle: "ambiguous",
+        txStatus: status,
+        blockNumber: tx.tx_status.block_number,
+        notes: [
+          ...notes,
+          "cell is not live; output is not a valid CID Intention under this config, so spend path is not classified",
+        ],
+      };
+    }
     notes.push(
       "Cell is not live. Spend path (digest_ok vs refund/timeout) needs the spending transaction; not resolved here.",
     );
@@ -132,7 +169,7 @@ export async function queryIntentionStatus(
     lifecycle: "ambiguous",
     txStatus: status,
     blockNumber: tx.tx_status.block_number,
-    intention,
+    intention: isCidIntention ? intention : undefined,
     notes: [...notes, `unexpected live cell status: ${live.status}`],
   };
 }

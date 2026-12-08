@@ -22,6 +22,9 @@ importers:
       '@ckb-lumos/bi':
         specifier: 0.23.0
         version: 0.23.0
+      '@ckb-lumos/common-scripts':
+        specifier: 0.23.0
+        version: 0.23.0
       '@ckb-lumos/config-manager':
         specifier: 0.23.0
         version: 0.23.0
@@ -82,6 +85,10 @@ packages:
 
   '@ckb-lumos/codec@0.23.0':
     resolution: {integrity: sha512-FwYooXnsFDjlHHnlFnCTB1UbBzV72I0VjkRpeauFk5nQ4+/75xl28ywK3J14M+0aHTnYU9msXUTRDAGqC0CaNQ==}
+    engines: {node: '>=12.0.0'}
+
+  '@ckb-lumos/common-scripts@0.23.0':
+    resolution: {integrity: sha512-Dwic0Al94afdGNu+TGAMmZiU5OVF/zvXbzhCvNmkFS25t8BxPdFjGEc0MlWBI4ZSEoGRrC0O+BOxjzfl5VxSYg==}
     engines: {node: '>=12.0.0'}
 
   '@ckb-lumos/config-manager@0.23.0':
@@ -441,6 +448,9 @@ packages:
       react-native-b4a:
         optional: true
 
+  base-x@4.0.1:
+    resolution: {integrity: sha512-uAZ8x6r6S3aUM9rbHGVOIsR15U/ZSc82b3ymnCPsT45Gk1DDvhDPdIgB5MrhirZWt+5K0EEPQH985kNqZgNPFw==}
+
   base64-js@1.5.1:
     resolution: {integrity: sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA==}
 
@@ -461,6 +471,9 @@ packages:
 
   brorand@1.1.0:
     resolution: {integrity: sha512-cKV8tMCEpQs4hK/ik71d6LrPOnpkpGBR0wzxqr68g2m/LB2GxVYQroAjMJZRVM1Y4BCjCKc3vAamxSzOY2RP+w==}
+
+  bs58@5.0.0:
+    resolution: {integrity: sha512-r+ihvQJvahgYT50JD05dyJNKlmmSlMoOGwn1lCcEzanPglg7TxYjioQUYehQ9mAR/+hOSd2jRc/Z2y5UxBymvQ==}
 
   buffer@6.0.3:
     resolution: {integrity: sha512-FTiCpNxtwiZZHEZbcbTIcZjERVICn9yq/pDFkTl95/AxzD1naBctN7YO68riM/gLSDY7sdrMby8hofADYuuqOA==}
@@ -757,6 +770,22 @@ snapshots:
     dependencies:
       '@ckb-lumos/bi': 0.23.0
 
+  '@ckb-lumos/common-scripts@0.23.0':
+    dependencies:
+      '@ckb-lumos/base': 0.23.0
+      '@ckb-lumos/bi': 0.23.0
+      '@ckb-lumos/codec': 0.23.0
+      '@ckb-lumos/config-manager': 0.23.0
+      '@ckb-lumos/helpers': 0.23.0
+      '@ckb-lumos/rpc': 0.23.0
+      '@ckb-lumos/toolkit': 0.23.0
+      bech32: 2.0.0
+      bs58: 5.0.0
+      immutable: 4.3.9
+    transitivePeerDependencies:
+      - encoding
+      - react-native-b4a
+
   '@ckb-lumos/config-manager@0.23.0':
     dependencies:
       '@ckb-lumos/base': 0.23.0
@@ -1025,6 +1054,8 @@ snapshots:
 
   b4a@1.9.1: {}
 
+  base-x@4.0.1: {}
+
   base64-js@1.5.1: {}
 
   bech32@2.0.0: {}
@@ -1048,6 +1079,10 @@ snapshots:
   bn.js@5.2.5: {}
 
   brorand@1.1.0: {}
+
+  bs58@5.0.0:
+    dependencies:
+      base-x: 4.0.1
 
   buffer@6.0.3:
     dependencies:

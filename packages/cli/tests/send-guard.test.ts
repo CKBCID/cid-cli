@@ -77,4 +77,39 @@ describe("intention send guards", () => {
     expect(config.network).toBe("mainnet");
     expect(config.rpcUrl).toContain("mainnet");
   });
+
+  it("rejects --network that conflicts with config.network before key access", () => {
+    delete process.env.CID_INTENTION_PRIVKEY;
+    const configPath = mainnetConfigPath();
+    expect(() =>
+      loadConfig({ config: configPath, network: "testnet", json: false }),
+    ).toThrow(/refuse to mix CID identifiers across networks/i);
+  });
+
+  it("refuses send when --network testnet conflicts with mainnet config", async () => {
+    const program = buildProgram();
+    program.exitOverride();
+    delete process.env.CID_INTENTION_PRIVKEY;
+    const configPath = mainnetConfigPath();
+    await expect(
+      program.parseAsync([
+        "node",
+        "cid",
+        "--config",
+        configPath,
+        "--network",
+        "testnet",
+        "intention",
+        "send",
+        "--plugin",
+        "blindbox",
+        "--beneficiary",
+        "fixtures/blindbox-encode/beneficiary.json",
+        "--box-tx",
+        "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "--box-index",
+        "7",
+      ]),
+    ).rejects.toThrow(/refuse to mix CID identifiers across networks|TESTNET ONLY|mainnet/i);
+  });
 });

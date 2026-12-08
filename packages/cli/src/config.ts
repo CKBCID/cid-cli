@@ -154,12 +154,15 @@ export function loadConfig(opts: GlobalOpts): { path: string; config: CidConfig;
   const loaded = loadConfigFile(path);
   if (loaded) {
     const config: CidConfig = { ...loaded };
-    // Only an explicit `--network` flag overrides the file; the commander default must not.
+    // Explicit `--network` must match the file. Rewriting network/RPC while keeping the
+    // file's CID lock / Process identifiers would mix chains and weaken send guards.
     if (opts.network && opts.network !== loaded.network) {
-      config.network = opts.network;
-      // File RPC was for the other network — switch to the public default for the new one.
-      config.rpcUrl = opts.network === "mainnet" ? DEFAULT_MAINNET_RPC : DEFAULT_TESTNET_RPC;
-    } else if (opts.network) {
+      throw new Error(
+        `config network is ${loaded.network} but --network ${opts.network} was passed; ` +
+          `refuse to mix CID identifiers across networks (use a matching config file)`,
+      );
+    }
+    if (opts.network) {
       config.network = opts.network;
     }
     return { path, config, exists: true };

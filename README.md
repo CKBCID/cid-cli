@@ -50,15 +50,16 @@ cidLockDep:
   txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
   index: 0
 
-# Process state cell TYPE_ID script hash (NOT the Process code hash alone)
-processTypeHash: "0x…"
+# Required for encode/send — Process state TYPE_ID script hash (not Process code hash).
+# Omit or comment until set; send rejects missing / malformed / all-zero placeholders.
+# processTypeHash: "0x…"
 
 sequencerUrl: http://127.0.0.1:9101
 defaultPlugin: blindbox
 intentionCapacity: "60000000000"
 ```
 
-Global flags: `--config <path>`, `--network <testnet|mainnet>` (overrides config file; otherwise config / testnet), `--json`.
+Global flags: `--config <path>`, `--network <testnet|mainnet>` (must match `config.network` when both are set; otherwise config / testnet), `--json`.
 
 ## Intention encode (blindbox, no private key)
 

@@ -6,7 +6,7 @@ import {
   encodeBlindboxPayload,
   PLUGIN_ID,
 } from "@ckb-cid/payload-blindbox";
-import { loadConfig, type GlobalOpts } from "../config.js";
+import { loadConfig, requireProcessTypeHashForSend, type GlobalOpts } from "../config.js";
 import {
   buildLockArgs,
   buildUnsignedTxSkeleton,
@@ -162,24 +162,26 @@ export function registerIntentionCommands(parent: Command, getGlobals: () => Glo
     .action(async (opts) => {
       const globals = getGlobals();
       const { config } = loadConfig(globals);
-      // Effective network after config load (explicit --network overrides file).
+      // Explicit --network must match config.network (loader rejects mismatches).
       if (globals.network === "mainnet" || config.network === "mainnet") {
         throw new CliError(
           "cid intention send is TESTNET ONLY — refusing mainnet (--network or config.network)",
         );
       }
 
+      const plugin = (opts.plugin as string | undefined) ?? config.defaultPlugin ?? "blindbox";
+      let processTypeHash: string;
+      try {
+        processTypeHash = requireProcessTypeHashForSend(
+          (opts.processTypeHash as string | undefined) ?? config.processTypeHash,
+        );
+      } catch (err) {
+        throw new CliError(err instanceof Error ? err.message : String(err));
+      }
+
+      // Key/RPC only after process hash is known-good — avoids signing placeholder Intentions.
       const privkey = readPrivkeyFromEnv();
       const { lock } = lockFromPrivkey(privkey, "testnet");
-
-      const plugin = (opts.plugin as string | undefined) ?? config.defaultPlugin ?? "blindbox";
-      const processTypeHash =
-        (opts.processTypeHash as string | undefined) ?? config.processTypeHash;
-      if (!processTypeHash) {
-        throw new CliError(
-          "process type hash required (--process-type-hash or config.processTypeHash)",
-        );
-      }
 
       const userLock = opts.userLock
         ? scriptFromJson(loadJsonFile(opts.userLock as string) as ScriptJson)

@@ -185,6 +185,29 @@ export function loadConfig(opts: GlobalOpts): { path: string; config: CidConfig;
   return { path, config, exists: false };
 }
 
+/**
+ * Validate Process state TYPE_ID script hash for `intention send`.
+ * Rejects missing, malformed, and all-zero placeholders before key/RPC use.
+ */
+export function requireProcessTypeHashForSend(value: string | undefined): string {
+  if (value === undefined || !String(value).trim()) {
+    throw new Error(
+      "process type hash required (--process-type-hash or config.processTypeHash)",
+    );
+  }
+  const trimmed = String(value).trim();
+  const hex = trimmed.startsWith("0x") || trimmed.startsWith("0X") ? trimmed : `0x${trimmed}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error("process type hash must be 32-byte hex (0x + 64 hex digits)");
+  }
+  if (/^0x0+$/i.test(hex)) {
+    throw new Error(
+      "process type hash must not be all-zero (placeholder); set a real Process state TYPE_ID script hash",
+    );
+  }
+  return hex;
+}
+
 export function exampleConfigYaml(): string {
   return `# CID CLI config (~/.cid/config.yaml)
 network: testnet
@@ -201,8 +224,9 @@ cidLockDep:
   txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
   index: 0
 
-# Process state cell TYPE_ID script hash (Intention process_type_hash)
-processTypeHash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+# Required for intention encode/send — Process state cell TYPE_ID script hash.
+# Do not leave an all-zero or illustrative placeholder; send rejects 0x00…00.
+# processTypeHash: "0x…"
 
 sequencerUrl: http://127.0.0.1:9101
 defaultPlugin: blindbox

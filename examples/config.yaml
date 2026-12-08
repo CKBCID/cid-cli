@@ -10,7 +10,9 @@ cidLockDep:
   txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
   index: 0
 
-processTypeHash: "0x0000000000000000000000000000000000000000000000000000000000000000"
+# Required for intention encode/send — set to your Process state cell TYPE_ID script hash.
+# Do not leave an all-zero placeholder; send rejects 0x00…00.
+# processTypeHash: "0x…"
 sequencerUrl: http://127.0.0.1:9101
 defaultPlugin: blindbox
 intentionCapacity: "60000000000"

@@ -196,7 +196,9 @@ export function requireProcessTypeHashForSend(value: string | undefined): string
     );
   }
   const trimmed = String(value).trim();
-  const hex = trimmed.startsWith("0x") || trimmed.startsWith("0X") ? trimmed : `0x${trimmed}`;
+  // Normalize 0X… → 0x… so encode/send accept the same spellings.
+  let hex = trimmed.startsWith("0x") || trimmed.startsWith("0X") ? trimmed : `0x${trimmed}`;
+  hex = `0x${hex.slice(2)}`;
   if (!/^0x[0-9a-fA-F]{64}$/.test(hex)) {
     throw new Error("process type hash must be 32-byte hex (0x + 64 hex digits)");
   }

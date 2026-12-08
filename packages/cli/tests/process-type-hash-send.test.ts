@@ -26,13 +26,16 @@ const sendArgs = (configPath: string) => [
 ];
 
 describe("requireProcessTypeHashForSend", () => {
-  it("accepts a non-zero 32-byte hash", () => {
-    expect(requireProcessTypeHashForSend("0x" + "42".repeat(32))).toBe("0x" + "42".repeat(32));
+  it("accepts a non-zero 32-byte hash with 0x or 0X prefix", () => {
+    const body = "42".repeat(32);
+    expect(requireProcessTypeHashForSend(`0x${body}`)).toBe(`0x${body}`);
+    expect(requireProcessTypeHashForSend(`0X${body}`)).toBe(`0x${body}`);
   });
 
   it("rejects missing, malformed, and all-zero hashes", () => {
     expect(() => requireProcessTypeHashForSend(undefined)).toThrow(/required/i);
     expect(() => requireProcessTypeHashForSend("0xdead")).toThrow(/32-byte hex/i);
+    expect(() => requireProcessTypeHashForSend("0X" + "00".repeat(32))).toThrow(/all-zero/i);
     expect(() => requireProcessTypeHashForSend("0x" + "00".repeat(32))).toThrow(/all-zero/i);
   });
 });

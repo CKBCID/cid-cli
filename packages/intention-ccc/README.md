@@ -68,7 +68,7 @@ The `getIntention` function returns an `IntentionCell` with a `status` field tha
 - `"digest_ok"`: Process pair found (normal settlement)
 - `"digest_incompatible"`: No Process pair, refund to User Lock, User Lock not in inputs (refund by Process)
 - `"timeout_burn"`: User Lock in inputs, no Process pair, refund to User Lock (timeout reclaim)
-- `"unknown"`: Cannot classify (input cell resolution failed or indexer unavailable)
+- `"unknown"`: Cannot classify from available data (input cells not found - spent/pruned). Note: RPC/network errors throw, not return `"unknown"`.
 
 ## Usage
 

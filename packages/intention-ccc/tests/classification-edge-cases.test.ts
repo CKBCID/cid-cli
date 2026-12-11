@@ -215,7 +215,7 @@ describe("Classification edge cases", () => {
   });
 
   describe("Issue 2: Input resolution failures", () => {
-    it("returns unknown when getCell fails", async () => {
+    it("throws error when getCell fails (network error)", async () => {
       const processType = ccc.Script.from({
         codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
         hashType: "type",

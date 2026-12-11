@@ -1,11 +1,6 @@
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { hexToBytes, scriptFromJson, type ScriptJson } from "@ckb-cid/intention";
-import {
-  blindboxPayloadFromJson,
-  encodeBlindboxPayload,
-  PLUGIN_ID,
-} from "@ckb-cid/payload-blindbox";
 import { loadConfig, requireProcessTypeHashForSend, type GlobalOpts } from "../config.js";
 import {
   buildLockArgs,
@@ -23,48 +18,18 @@ function loadJsonFile(path: string): unknown {
 }
 
 function resolvePluginPayload(opts: {
-  plugin: string;
-  beneficiary?: string;
-  boxTx?: string;
-  boxIndex?: string;
-  payloadJson?: string;
+  plugin?: string;
   payloadHex?: string;
 }): { plugin: string; payloadData: Uint8Array } {
-  if (opts.payloadHex) {
-    return { plugin: opts.plugin, payloadData: hexToBytes(opts.payloadHex) };
-  }
-
-  if (opts.plugin !== PLUGIN_ID && opts.plugin !== "blindbox") {
-    throw new CliError(`unsupported plugin: ${opts.plugin} (v1 supports blindbox)`);
-  }
-
-  if (opts.payloadJson) {
-    const raw = loadJsonFile(opts.payloadJson) as Parameters<typeof blindboxPayloadFromJson>[0];
-    return { plugin: PLUGIN_ID, payloadData: encodeBlindboxPayload(blindboxPayloadFromJson(raw)) };
-  }
-
-  if (!opts.beneficiary || !opts.boxTx || opts.boxIndex === undefined) {
+  const plugin = opts.plugin ?? "generic";
+  
+  if (!opts.payloadHex) {
     throw new CliError(
-      "blindbox encode requires --beneficiary <script.json> --box-tx <hash> --box-index <n> (or --payload-json / --payload-hex)",
+      "payload required: use --payload-hex <hex> to provide opaque payload bytes",
     );
   }
 
-  const beneficiary = scriptFromJson(loadJsonFile(opts.beneficiary) as ScriptJson);
-  const indexRaw = opts.boxIndex;
-  const index = indexRaw.startsWith("0x")
-    ? Number.parseInt(indexRaw.slice(2), 16)
-    : Number.parseInt(indexRaw, 10);
-
-  return {
-    plugin: PLUGIN_ID,
-    payloadData: encodeBlindboxPayload({
-      beneficiary,
-      boxOutPoint: {
-        txHash: hexToBytes(opts.boxTx),
-        index,
-      },
-    }),
-  };
+  return { plugin, payloadData: hexToBytes(opts.payloadHex) };
 }
 
 export function registerIntentionCommands(parent: Command, getGlobals: () => GlobalOpts): void {
@@ -75,20 +40,15 @@ export function registerIntentionCommands(parent: Command, getGlobals: () => Glo
   intention
     .command("encode")
     .description("Encode CID Intention lock args (no private key required)")
-    .option("--plugin <name>", "payload plugin (default: config or blindbox)")
+    .option("--plugin <name>", "payload plugin identifier (optional)")
     .option("--process-type-hash <hex>", "Process state TYPE_ID script hash")
     .option("--user-lock <path>", "JSON Script for refund / timeout user lock")
-    .option("--beneficiary <path>", "blindbox: beneficiary Script JSON")
-    .option("--box-tx <hash>", "blindbox: inventory OutPoint tx hash")
-    .option("--box-index <n>", "blindbox: inventory OutPoint index")
-    .option("--payload-json <path>", "plugin payload JSON (blindbox shape)")
-    .option("--payload-hex <hex>", "raw opaque payload bytes (advanced)")
+    .option("--payload-hex <hex>", "opaque payload bytes as hex")
     .option("--capacity <shannons>", "intention capacity in shannons")
     .option("--output <mode>", "lock-args | unsigned-tx", "lock-args")
     .action(async (opts) => {
       const globals = getGlobals();
       const { config } = loadConfig(globals);
-      const plugin = (opts.plugin as string | undefined) ?? config.defaultPlugin ?? "blindbox";
       const processTypeHash =
         (opts.processTypeHash as string | undefined) ?? config.processTypeHash;
       if (!processTypeHash) {
@@ -101,12 +61,8 @@ export function registerIntentionCommands(parent: Command, getGlobals: () => Glo
         throw new CliError("--user-lock <script.json> is required");
       }
       const userLock = scriptFromJson(loadJsonFile(opts.userLock as string) as ScriptJson);
-      const { payloadData } = resolvePluginPayload({
-        plugin,
-        beneficiary: opts.beneficiary,
-        boxTx: opts.boxTx,
-        boxIndex: opts.boxIndex,
-        payloadJson: opts.payloadJson,
+      const { plugin, payloadData } = resolvePluginPayload({
+        plugin: (opts.plugin as string | undefined) ?? config.defaultPlugin,
         payloadHex: opts.payloadHex,
       });
 
@@ -149,14 +105,10 @@ export function registerIntentionCommands(parent: Command, getGlobals: () => Glo
   intention
     .command("send")
     .description("Sign & broadcast a pure-CKB Intention on TESTNET (key from env only)")
-    .option("--plugin <name>", "payload plugin (default: config or blindbox)")
+    .option("--plugin <name>", "payload plugin identifier (optional)")
     .option("--process-type-hash <hex>", "Process state TYPE_ID script hash")
     .option("--user-lock <path>", "JSON Script (defaults to lock derived from env key)")
-    .option("--beneficiary <path>", "blindbox: beneficiary Script JSON")
-    .option("--box-tx <hash>", "blindbox: inventory OutPoint tx hash")
-    .option("--box-index <n>", "blindbox: inventory OutPoint index")
-    .option("--payload-json <path>", "plugin payload JSON")
-    .option("--payload-hex <hex>", "raw opaque payload bytes")
+    .option("--payload-hex <hex>", "opaque payload bytes as hex")
     .option("--capacity <shannons>", "intention capacity in shannons")
     .option("--fee <shannons>", "miner fee in shannons", "100000")
     .action(async (opts) => {
@@ -169,7 +121,6 @@ export function registerIntentionCommands(parent: Command, getGlobals: () => Glo
         );
       }
 
-      const plugin = (opts.plugin as string | undefined) ?? config.defaultPlugin ?? "blindbox";
       let processTypeHash: string;
       try {
         processTypeHash = requireProcessTypeHashForSend(
@@ -187,12 +138,8 @@ export function registerIntentionCommands(parent: Command, getGlobals: () => Glo
         ? scriptFromJson(loadJsonFile(opts.userLock as string) as ScriptJson)
         : userLockFromLumos(lock);
 
-      const { payloadData } = resolvePluginPayload({
-        plugin,
-        beneficiary: opts.beneficiary,
-        boxTx: opts.boxTx,
-        boxIndex: opts.boxIndex,
-        payloadJson: opts.payloadJson,
+      const { plugin, payloadData } = resolvePluginPayload({
+        plugin: (opts.plugin as string | undefined) ?? config.defaultPlugin,
         payloadHex: opts.payloadHex,
       });
 

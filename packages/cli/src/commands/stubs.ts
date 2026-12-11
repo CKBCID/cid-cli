@@ -83,21 +83,3 @@ export function registerRegisterCommands(parent: Command): void {
     .description("Unregister a Process from the sequencer — stubbed in v1")
     .action(() => notImplemented("cid unregister"));
 }
-
-export function registerBlindboxCommands(parent: Command): void {
-  const blindbox = parent
-    .command("blindbox")
-    .description("Spore blindbox Process plugin helpers (NOT core CID)");
-
-  const inventory = blindbox.command("inventory").description("Inventory box helpers");
-
-  inventory
-    .command("create")
-    .description("Create inventory (stub)")
-    .action(() => notImplemented("cid blindbox inventory create"));
-
-  inventory
-    .command("show")
-    .description("Show inventory (stub)")
-    .action(() => notImplemented("cid blindbox inventory show"));
-}

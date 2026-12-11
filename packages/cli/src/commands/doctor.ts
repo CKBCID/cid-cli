@@ -46,12 +46,14 @@ export function registerDoctorCommand(parent: Command, getGlobals: () => GlobalO
 
       checks.push({
         name: "default_plugin",
-        ok: Boolean(config.defaultPlugin),
-        detail: config.defaultPlugin ?? "unset",
+        ok: true,
+        detail: config.defaultPlugin
+          ? config.defaultPlugin
+          : "unset (optional; payload passed via --payload-hex)",
       });
 
       // Package wiring
-      for (const pkg of ["@ckb-cid/intention", "@ckb-cid/payload-blindbox", "@ckb-cid/cli"]) {
+      for (const pkg of ["@ckb-cid/intention", "@ckb-cid/cli"]) {
         try {
           require.resolve(pkg);
           checks.push({ name: `package:${pkg}`, ok: true, detail: "resolvable" });

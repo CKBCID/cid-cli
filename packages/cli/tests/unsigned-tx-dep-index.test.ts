@@ -8,15 +8,14 @@ import {
   buildUnsignedTxSkeleton,
   parseDepIndex,
 } from "../src/ckb/intention-tx.js";
-import { SCRIPT_HASH_TYPE, scriptFromJson } from "@ckb-cid/intention";
-import {
-  PLUGIN_ID,
-  blindboxPayloadFromJson,
-  encodeBlindboxPayload,
-} from "@ckb-cid/payload-blindbox";
+import { SCRIPT_HASH_TYPE, scriptFromJson, hexToBytes } from "@ckb-cid/intention";
 import { buildProgram } from "../src/index.js";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
+
+// Golden payload hex for blindbox with beneficiary (ab*32, type, 0x01020304) and box (cd*32, index 7)
+const GOLDEN_PAYLOAD_HEX =
+  "0x750000000c0000004500000039000000100000003000000031000000abababababababababababababababababababababababababababababababab010400000001020304300000000c0000002c000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd07000000";
 
 describe("parseDepIndex", () => {
   it("parses hex and decimal cell_dep indexes", () => {
@@ -38,19 +37,7 @@ describe("unsigned-tx cidLockDep.index", () => {
       hash_type: SCRIPT_HASH_TYPE.type,
       args: "0x" + "22".repeat(20),
     });
-    const payloadData = encodeBlindboxPayload(
-      blindboxPayloadFromJson({
-        beneficiary: {
-          code_hash: "0x" + "ab".repeat(32),
-          hash_type: "type",
-          args: "0x01020304",
-        },
-        box_out_point: {
-          tx_hash: "0x" + "cd".repeat(32),
-          index: 7,
-        },
-      }),
-    );
+    const payloadData = hexToBytes(GOLDEN_PAYLOAD_HEX);
 
     const encoded = buildLockArgs({
       processTypeHash: "0x" + "42".repeat(32),
@@ -61,7 +48,7 @@ describe("unsigned-tx cidLockDep.index", () => {
         hashType: "type",
       },
       intentionCapacity: 60000000000n,
-      plugin: PLUGIN_ID,
+      plugin: "generic",
     });
 
     const skeleton = buildUnsignedTxSkeleton({
@@ -94,7 +81,6 @@ cidLockDep:
   txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
   index: "0x1"
 processTypeHash: "0x0000000000000000000000000000000000000000000000000000000000000042"
-defaultPlugin: blindbox
 intentionCapacity: "60000000000"
 `,
     );
@@ -107,6 +93,7 @@ intentionCapacity: "60000000000"
 
     const program = buildProgram();
     program.exitOverride();
+    
     await program.parseAsync([
       "node",
       "cid",
@@ -117,16 +104,10 @@ intentionCapacity: "60000000000"
       "encode",
       "--output",
       "unsigned-tx",
-      "--plugin",
-      "blindbox",
       "--user-lock",
       resolve(repoRoot, "fixtures/blindbox-encode/user-lock.json"),
-      "--beneficiary",
-      resolve(repoRoot, "fixtures/blindbox-encode/beneficiary.json"),
-      "--box-tx",
-      "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-      "--box-index",
-      "7",
+      "--payload-hex",
+      GOLDEN_PAYLOAD_HEX,
     ]);
 
     const parsed = JSON.parse(chunks.join("")) as {

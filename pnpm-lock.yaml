@@ -13,9 +13,6 @@ importers:
       '@ckb-cid/intention':
         specifier: workspace:*
         version: link:../intention
-      '@ckb-cid/payload-blindbox':
-        specifier: workspace:*
-        version: link:../payload-blindbox
       '@ckb-lumos/base':
         specifier: 0.23.0
         version: 0.23.0

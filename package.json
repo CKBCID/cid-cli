@@ -7,7 +7,7 @@
   "scripts": {
     "build": "pnpm -r run build",
     "test": "pnpm -r run test",
-    "cid": "pnpm --filter @ckb-cid/cli exec node ./dist/index.js",
+    "cid": "pnpm --filter @ckb-cid/cli exec node ./bin/cid.js",
     "lint": "pnpm -r run build"
   },
   "engines": {

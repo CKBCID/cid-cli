@@ -98,8 +98,9 @@ export async function findIntentionsByUser(
     args: "0x", // Empty args for prefix search
   });
 
-  const cells: ccc.Cell[] = [];
-  let scanned = 0;
+  const results: IntentionCell[] = [];
+  
+  // Continue scanning until we find enough matches (not just scan limit cells)
   for await (const cell of client.findCells(
     {
       script: intentionLock,
@@ -109,24 +110,21 @@ export async function findIntentionsByUser(
     },
     "asc",
   )) {
-    cells.push(cell);
-    scanned++;
-    // Scan up to limit cells, but we'll filter them next
-    if (scanned >= limit) {
-      break;
+    const decoded = await decodeIntentionCell(client, cell, "live");
+    
+    // Check if this Intention belongs to the target user
+    const embeddedUserLock = fromCkbScript(decoded.userLock);
+    if (embeddedUserLock.hash() === targetUserLockHash) {
+      results.push(decoded);
+      
+      // Stop once we have enough results
+      if (results.length >= limit) {
+        break;
+      }
     }
   }
-  const decoded = await Promise.all(
-    cells.map((cell) => decodeIntentionCell(client, cell, "live")),
-  );
 
-  // Filter by user lock hash and limit results
-  return decoded
-    .filter((intention) => {
-      const embeddedUserLock = fromCkbScript(intention.userLock);
-      return embeddedUserLock.hash() === targetUserLockHash;
-    })
-    .slice(0, limit);
+  return results;
 }
 
 /**
@@ -205,10 +203,11 @@ async function decodeIntentionCell(
   const outPoint = cell.outPoint;
   if (outPoint && status === "spent") {
     // Find the spending transaction
-    const spendingInfo = await findSpendingTransaction(client, outPoint);
+    const spendingInfo = await findSpendingTransaction(client, outPoint, cell.cellOutput.lock);
     if (spendingInfo) {
       spentTxHash = spendingInfo.txHash;
-      settlementHop = classifySettlementHop(
+      settlementHop = await classifySettlementHop(
+        client,
         spendingInfo.tx,
         decoded.entry.userLock,
         decoded.processTypeHash,
@@ -239,48 +238,41 @@ async function decodeIntentionCell(
 }
 
 /**
- * Find the transaction that spent a given outpoint.
+ * Find the transaction that spent a given outpoint using CCC indexer.
  */
 async function findSpendingTransaction(
   client: ccc.Client,
   outPoint: ccc.OutPoint,
+  intentionLock: ccc.Script,
 ): Promise<{ txHash: string; tx: ccc.Transaction } | null> {
   try {
-    // Search for transactions that use this outpoint as input
-    // This is expensive but necessary for accurate status
-    const txWithStatus = await client.getTransaction(outPoint.txHash);
-    if (!txWithStatus || !txWithStatus.blockNumber) {
-      return null;
-    }
+    // Use CCC's findTransactions to search for txs that have this cell as input
+    // Search for transactions with the Intention lock in inputs
+    const iterator = client.findTransactions(
+      {
+        script: intentionLock,
+        scriptType: "lock",
+        scriptSearchMode: "exact",
+        filter: {
+          blockRange: ["0x0", "0xffffffffffffffff"],
+        },
+      },
+      "asc",
+    );
 
-    // Get recent transactions and check their inputs
-    // Note: This is a simplified approach. A production implementation
-    // would use indexer APIs to find spending transactions efficiently.
-    const tipHeight = await client.getTip();
-    const searchRange = 1000n; // Search last 1000 blocks
-    const startBlock = txWithStatus.blockNumber;
-    const endBlock = startBlock + searchRange > tipHeight ? tipHeight : startBlock + searchRange;
-
-    // Try to find the spending tx by checking recent blocks
-    // This is a best-effort approach given CCC's API limitations
-    for (let height = startBlock + 1n; height <= endBlock; height++) {
-      try {
-        const block = await client.getBlockByNumber(height);
-        if (block) {
-          for (const tx of block.transactions) {
-            for (const input of tx.inputs) {
-              if (
-                input.previousOutput?.txHash === outPoint.txHash &&
-                input.previousOutput?.index === outPoint.index
-              ) {
-                return { txHash: tx.hash(), tx };
-              }
-            }
+    // Check each transaction to see if it spends our specific outpoint
+    for await (const txInfo of iterator) {
+      const txWithStatus = await client.getTransaction(txInfo.txHash);
+      if (txWithStatus) {
+        const tx = txWithStatus.transaction;
+        for (const input of tx.inputs) {
+          if (
+            input.previousOutput?.txHash === outPoint.txHash &&
+            input.previousOutput?.index === outPoint.index
+          ) {
+            return { txHash: txInfo.txHash, tx };
           }
         }
-      } catch {
-        // Block not found or error, continue
-        continue;
       }
     }
 
@@ -292,62 +284,79 @@ async function findSpendingTransaction(
 
 /**
  * Classify the settlement hop from a spending transaction structure.
+ * Per protocol hop table:
+ * - digest_ok: Process Type ID in both inputs and outputs (matching pair)
+ * - digest_incompatible: No Process pair, refund to User Lock, User Lock absent from inputs
+ * - timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
  */
-function classifySettlementHop(
+async function classifySettlementHop(
+  client: ccc.Client,
   tx: ccc.Transaction,
   userLock: { codeHash: Uint8Array | string; hashType: number; args: Uint8Array | string },
   processTypeHash: Uint8Array,
-): SettlementHop {
+): Promise<SettlementHop> {
   const userLockScript = fromCkbScript(userLock);
   const userLockHash = userLockScript.hash();
   const processTypeHashHex = ccc.hexFrom(processTypeHash);
 
-  // Check if User Lock appears in inputs (indicates timeout_burn or signed spend)
+  // Fetch input cells to check locks and types
   let userLockInInputs = false;
+  let processInInputs = false;
+
   for (const input of tx.inputs) {
-    // Note: inputs in CCC Transaction don't have full cell data
-    // This is a limitation - we can't directly check input locks
-    // A production implementation would fetch input cells
+    try {
+      const cell = await input.getCell(client);
+      if (cell) {
+        // Check if input has User Lock
+        if (cell.cellOutput.lock.hash() === userLockHash) {
+          userLockInInputs = true;
+        }
+        
+        // Check if input has Process Type ID
+        if (cell.cellOutput.type) {
+          const typeHash = cell.cellOutput.type.hash();
+          if (typeHash === processTypeHashHex) {
+            processInInputs = true;
+          }
+        }
+      }
+    } catch {
+      // If we can't fetch the cell, continue
+      continue;
+    }
   }
 
-  // Check if User Lock appears in outputs (refund)
-  const userLockInOutputs = tx.outputs.some((output) => {
-    return output.lock.hash() === userLockHash;
-  });
-
-  // Check for Process Type ID in both inputs and outputs (digest_ok indicator)
-  let processInInputs = false;
+  // Check outputs for User Lock refund and Process Type ID
+  let userLockInOutputs = false;
   let processInOutputs = false;
 
-  for (const input of tx.inputs) {
-    // Would need to fetch input cell to check type script
-    // Limitation: can't determine from transaction alone
-  }
-
   for (const output of tx.outputs) {
+    if (output.lock.hash() === userLockHash) {
+      userLockInOutputs = true;
+    }
+    
     if (output.type) {
       const typeHash = output.type.hash();
-      // TYPE_ID script hash matches if this is the Process state cell
       if (typeHash === processTypeHashHex) {
         processInOutputs = true;
       }
     }
   }
 
-  // Classification heuristics based on available data:
-  // - If User Lock in outputs but not in inputs: likely digest_incompatible (refund)
-  // - If User Lock in both: likely timeout_burn
-  // - If no User Lock in outputs: likely digest_ok
-  if (userLockInOutputs && !userLockInInputs) {
+  // Classify per protocol hop table:
+  // 1. digest_ok: Process Type ID in BOTH inputs and outputs (matching pair)
+  if (processInInputs && processInOutputs) {
+    return "digest_ok";
+  }
+
+  // 2. digest_incompatible: No Process pair, refund to User Lock, User Lock ABSENT from inputs
+  if (!processInInputs && !processInOutputs && userLockInOutputs && !userLockInInputs) {
     return "digest_incompatible";
   }
 
-  if (userLockInInputs && userLockInOutputs) {
+  // 3. timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
+  if (userLockInInputs && !processInInputs && !processInOutputs && userLockInOutputs) {
     return "timeout_burn";
-  }
-
-  if (!userLockInOutputs) {
-    return "digest_ok";
   }
 
   return "unknown";

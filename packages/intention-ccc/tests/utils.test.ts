@@ -67,7 +67,7 @@ describe("@ckb-cid/intention-ccc utils", () => {
   });
 
   describe("occupiedCapacity", () => {
-    it("calculates capacity for empty-data cell", () => {
+    it("calculates capacity for empty-data cell using CCC occupiedSize", () => {
       const lock = ccc.Script.from({
         codeHash: "0x" + "11".repeat(32),
         hashType: "type",
@@ -75,11 +75,11 @@ describe("@ckb-cid/intention-ccc utils", () => {
       });
 
       const capacity = occupiedCapacity(lock, undefined, 0);
-      // 8 (capacity) + 1 (hash_type) + 32 (code_hash) + 4 (args_len) + 2 (args)
-      expect(capacity).toBe(8n + 1n + 32n + 4n + 2n);
+      // 8 (capacity field) + lock.occupiedSize (33 + 2) = 8 + 35 = 43
+      expect(capacity).toBe(43n);
     });
 
-    it("calculates capacity for xUDT cell", () => {
+    it("calculates capacity for xUDT cell using CCC occupiedSize", () => {
       const lock = ccc.Script.from({
         codeHash: "0x" + "11".repeat(32),
         hashType: "type",
@@ -93,8 +93,8 @@ describe("@ckb-cid/intention-ccc utils", () => {
       });
 
       const capacity = occupiedCapacity(lock, typeScript, 16);
-      // 8 + (1+32+4+0) + (1+32+4+4) + 16
-      expect(capacity).toBe(8n + 37n + 41n + 16n);
+      // 8 + lock.occupiedSize (33+0) + type.occupiedSize (33+4) + 16 = 8 + 33 + 37 + 16 = 94
+      expect(capacity).toBe(94n);
     });
   });
 

@@ -55,7 +55,9 @@ export function fromCkbScript(script: {
 }
 
 /**
- * Calculate occupied capacity for a cell.
+ * Calculate occupied capacity for a cell using CCC's occupiedSize.
+ * CKB cell capacity formula: 8 (capacity field) + lock.occupiedSize + (type?.occupiedSize ?? 0) + data.length
+ * Script.occupiedSize = 33 + args.length (not 1+32+4+args as that counts the length field twice)
  */
 export function occupiedCapacity(
   lock: ccc.ScriptLike,
@@ -64,10 +66,11 @@ export function occupiedCapacity(
 ): bigint {
   const lockScript = ccc.Script.from(lock);
   const typeScript = type ? ccc.Script.from(type) : undefined;
-  // CKB cell capacity formula: 8 (capacity) + lock size + type size + data size
-  // Script size: 1 (hash_type) + 32 (code_hash) + 4 (args length) + args.length
-  const lockSize = 1 + 32 + 4 + ccc.bytesFrom(lockScript.args).length;
-  const typeSize = typeScript ? 1 + 32 + 4 + ccc.bytesFrom(typeScript.args).length : 0;
+  
+  // Use CCC's occupiedSize: 33 + args.length per script
+  const lockSize = lockScript.occupiedSize;
+  const typeSize = typeScript ? typeScript.occupiedSize : 0;
+  
   return BigInt(8 + lockSize + typeSize + dataBytes);
 }
 

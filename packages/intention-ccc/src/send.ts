@@ -44,8 +44,9 @@ export async function sendIntention(
   const client = signer.client;
 
   // 1. Build Intention lock args
-  const userLockScript = await signer.getRecommendedAddressObj();
-  const userLock = toCkbScript(userLockScript.script);
+  const userLockAddress = await signer.getRecommendedAddressObj();
+  const userLockScript = userLockAddress.script;
+  const userLock = toCkbScript(userLockScript);
 
   const processTypeHashBytes = ccc.bytesFrom(toCccHex(processTypeHash));
   if (processTypeHashBytes.length !== 32) {
@@ -132,9 +133,25 @@ export async function sendIntention(
 
   // 6. Complete the transaction (add inputs, change, witnesses)
   if (xUdt) {
-    // Collect xUDT inputs - completeInputsByUdt treats the amount as a balance adjustment
-    // on top of outputs, so we need to pass 0 since the output already has the full amount
+    // Collect xUDT inputs
     await tx.completeInputsByUdt(signer, xUdt.typeScript, 0n);
+    
+    // Add UDT change output if needed (CCC doesn't add this automatically)
+    const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdt.typeScript);
+    const outputsUdtBalance = tx.getOutputsUdtBalance(xUdt.typeScript);
+    const udtBalanceDiff = inputsUdtBalance - outputsUdtBalance;
+    
+    if (udtBalanceDiff > 0n) {
+      // Add change output to payer lock
+      const payerLock = userLockScript;
+      tx.addOutput(
+        {
+          lock: payerLock,
+          type: ccc.Script.from(xUdt.typeScript),
+        },
+        ccc.numLeToBytes(udtBalanceDiff, 16),
+      );
+    }
   }
   // Complete CKB capacity (will add more inputs if needed for capacity + fee)
   await tx.completeInputsByCapacity(signer);

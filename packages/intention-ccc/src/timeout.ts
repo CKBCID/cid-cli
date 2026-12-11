@@ -115,15 +115,8 @@ export async function reclaimTimeout(
 
   // 6. Add xUDT dep if present
   if (intentionCell.xUdt && isStandardXUdt(intentionCell.xUdt.typeScript)) {
-    // Add xUDT code cell dep (need to get from known scripts)
-    try {
-      const xudtDep = await client.getKnownScript(ccc.KnownScript.XUdt);
-      if (xudtDep) {
-        await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
-      }
-    } catch {
-      // XUdt script not available, skip
-    }
+    // Add xUDT code cell dep (required for xUDT validation)
+    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
   }
 
   // 7. Add fee inputs from signer (User Lock)

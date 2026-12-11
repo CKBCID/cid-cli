@@ -207,11 +207,29 @@ export async function estimateIntentionCost(
     throw new Error("processTypeHash must be 32 bytes");
   }
 
-  // Estimate lock args size (32 + molecule overhead, typically ~200 bytes total)
+  // Get a placeholder user lock for occupied capacity calculation
+  // The actual user lock comes from signer in sendIntention, but for estimation
+  // we use a typical secp256k1 lock structure (20-byte args)
+  // This gives a reasonable estimate; actual may vary by a few CKB based on user lock size
+  const placeholderUserLock = {
+    codeHash: new Uint8Array(32).fill(0),
+    hashType: 1 as const, // type
+    args: new Uint8Array(20).fill(0), // Typical secp256k1 args size
+  };
+
+  // Build actual CID lock args using the real molecule encoding (same as sendIntention)
+  const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+  const cidArgs = createCidArgs({
+    processTypeHash: processTypeHashBytes,
+    userLock: placeholderUserLock,
+    payloadData,
+  });
+  const lockArgsBytes = encodeCidArgs(cidArgs);
+
   const intentionLock = ccc.Script.from({
     codeHash: config.cidLock.codeHash,
     hashType: config.cidLock.hashType,
-    args: ccc.hexFrom(new Uint8Array(32 + payloadData.length + 100)),
+    args: ccc.hexFrom(lockArgsBytes),
   });
 
   const intentionType = xUdt ? ccc.Script.from(xUdt.typeScript) : undefined;

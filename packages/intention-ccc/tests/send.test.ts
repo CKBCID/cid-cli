@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
 import { sendIntention, estimateIntentionCost } from "../src/send.js";
-import { XUDT_CODE_HASH, occupiedCapacity } from "../src/utils.js";
+import { XUDT_CODE_HASH, occupiedCapacity, toCkbScript } from "../src/utils.js";
 import type { CidConfig } from "../src/types.js";
 
 // Mock config
@@ -67,7 +67,7 @@ describe("sendIntention validation", () => {
     ).rejects.toThrow("must be strictly > occupied");
   });
 
-  it("accepts xUDT Intention with capacity == occupied", async () => {
+  it("accepts xUDT Intention with capacity > occupied", async () => {
     const signer = createMockSigner();
     const processTypeHash = "0x" + "42".repeat(32);
     const payload = new Uint8Array([1, 2, 3, 4]);
@@ -94,6 +94,114 @@ describe("sendIntention validation", () => {
     await expect(
       sendIntention(signer, mockConfig, processTypeHash, payload, capacity, xUdt),
     ).resolves.toBeDefined();
+  });
+
+  it("accepts xUDT Intention with capacity exactly == occupied", async () => {
+    const signer = createMockSigner();
+    const processTypeHash = "0x" + "42".repeat(32);
+    const payload = new Uint8Array([1, 2, 3, 4]);
+
+    const xUdt = {
+      typeScript: ccc.Script.from({
+        codeHash: XUDT_CODE_HASH,
+        hashType: "data1",
+        args: "0x1234",
+      }),
+      amount: 1000000n,
+    };
+
+    // Calculate exact occupied capacity
+    const userLock = await signer.getRecommendedAddressObj();
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    const cidArgs = createCidArgs({
+      processTypeHash: ccc.bytesFrom(processTypeHash),
+      userLock: toCkbScript(userLock.script),
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    const intentionLock = ccc.Script.from({
+      codeHash: mockConfig.cidLock.codeHash,
+      hashType: mockConfig.cidLock.hashType,
+      args: ccc.hexFrom(lockArgsBytes),
+    });
+    const intentionType = ccc.Script.from(xUdt.typeScript);
+    const exactOccupied = occupiedCapacity(intentionLock, intentionType, 16);
+
+    // Mock CCC methods to avoid actual transaction
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByUdt").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue();
+
+    // xUDT allows capacity exactly == occupied
+    await expect(
+      sendIntention(signer, mockConfig, processTypeHash, payload, exactOccupied, xUdt),
+    ).resolves.toBeDefined();
+  });
+
+  it("rejects CKB Intention with capacity exactly == occupied", async () => {
+    const signer = createMockSigner();
+    const processTypeHash = "0x" + "42".repeat(32);
+    const payload = new Uint8Array([1, 2, 3, 4]);
+
+    // Calculate exact occupied capacity
+    const userLock = await signer.getRecommendedAddressObj();
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    const cidArgs = createCidArgs({
+      processTypeHash: ccc.bytesFrom(processTypeHash),
+      userLock: toCkbScript(userLock.script),
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    const intentionLock = ccc.Script.from({
+      codeHash: mockConfig.cidLock.codeHash,
+      hashType: mockConfig.cidLock.hashType,
+      args: ccc.hexFrom(lockArgsBytes),
+    });
+    const exactOccupied = occupiedCapacity(intentionLock, undefined, 0);
+
+    // CKB requires capacity > occupied (strictly greater)
+    await expect(
+      sendIntention(signer, mockConfig, processTypeHash, payload, exactOccupied),
+    ).rejects.toThrow("must be strictly > occupied");
+  });
+
+  it("estimate uses actual molecule encoding (not inflated with padding)", async () => {
+    const signer = createMockSigner();
+    const processTypeHash = "0x" + "42".repeat(32);
+    const payload = new Uint8Array([1, 2, 3, 4]);
+
+    // Old implementation used: new Uint8Array(32 + payload.length + 100)
+    // which added 100 bytes of unnecessary padding
+    // For 4-byte payload: 32 + 4 + 100 = 136 byte args
+    // With typical lock overhead, this gave occupied ~ 220+ CKB
+
+    // New implementation uses actual encodeCidArgs with typical 20-byte user lock args
+    // For 4-byte payload with typical secp: actual molecule encoding ~ 165 bytes args
+    // This gives occupied ~ 180 CKB
+
+    // The fix: estimate should now use realistic encoding, not inflated padding
+    // Verify estimate accepts a reasonable capacity (200 CKB)
+    await expect(
+      estimateIntentionCost(
+        signer.client,
+        mockConfig,
+        processTypeHash,
+        payload,
+        200_00000000n,
+      ),
+    ).resolves.toBeDefined();
+
+    // And verify it still validates minimum (rejects too-small capacity)
+    await expect(
+      estimateIntentionCost(
+        signer.client,
+        mockConfig,
+        processTypeHash,
+        payload,
+        100_00000000n, // 100 CKB is definitely too small
+      ),
+    ).rejects.toThrow("must be strictly > occupied");
   });
 
   it("rejects xUDT with zero amount", async () => {

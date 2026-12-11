@@ -5,6 +5,10 @@ import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/index.js";
 import { loadConfig } from "../src/config.js";
 
+// Golden payload hex for blindbox with beneficiary (ab*32, type, 0x01020304) and box (cd*32, index 7)
+const GOLDEN_PAYLOAD_HEX =
+  "0x750000000c0000004500000039000000100000003000000031000000abababababababababababababababababababababababababababababababab010400000001020304300000000c0000002c000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd07000000";
+
 function mainnetConfigPath(): string {
   const dir = mkdtempSync(join(tmpdir(), "cid-cfg-"));
   const path = join(dir, "config.yaml");
@@ -34,14 +38,8 @@ describe("intention send guards", () => {
         "mainnet",
         "intention",
         "send",
-        "--plugin",
-        "blindbox",
-        "--beneficiary",
-        "fixtures/blindbox-encode/beneficiary.json",
-        "--box-tx",
-        "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-        "--box-index",
-        "7",
+        "--payload-hex",
+        GOLDEN_PAYLOAD_HEX,
       ]),
     ).rejects.toThrow(/TESTNET ONLY|mainnet/i);
   });
@@ -59,14 +57,8 @@ describe("intention send guards", () => {
         configPath,
         "intention",
         "send",
-        "--plugin",
-        "blindbox",
-        "--beneficiary",
-        "fixtures/blindbox-encode/beneficiary.json",
-        "--box-tx",
-        "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-        "--box-index",
-        "7",
+        "--payload-hex",
+        GOLDEN_PAYLOAD_HEX,
       ]),
     ).rejects.toThrow(/TESTNET ONLY|mainnet/i);
   });
@@ -101,14 +93,8 @@ describe("intention send guards", () => {
         "testnet",
         "intention",
         "send",
-        "--plugin",
-        "blindbox",
-        "--beneficiary",
-        "fixtures/blindbox-encode/beneficiary.json",
-        "--box-tx",
-        "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-        "--box-index",
-        "7",
+        "--payload-hex",
+        GOLDEN_PAYLOAD_HEX,
       ]),
     ).rejects.toThrow(/refuse to mix CID identifiers across networks|TESTNET ONLY|mainnet/i);
   });

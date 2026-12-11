@@ -28,7 +28,6 @@
   },
   "dependencies": {
     "@ckb-cid/intention": "workspace:*",
-    "@ckb-cid/payload-blindbox": "workspace:*",
     "@ckb-lumos/base": "0.23.0",
     "@ckb-lumos/bi": "0.23.0",
     "@ckb-lumos/common-scripts": "0.23.0",

@@ -10,14 +10,6 @@ describe("doctor package resolution", () => {
     expect(resolved).toMatch(/dist\/index\.js$/);
   });
 
-  it("should resolve @ckb-cid/payload-blindbox with createRequire", () => {
-    const require = createRequire(import.meta.url);
-    expect(() => require.resolve("@ckb-cid/payload-blindbox")).not.toThrow();
-    const resolved = require.resolve("@ckb-cid/payload-blindbox");
-    expect(resolved).toContain("payload-blindbox");
-    expect(resolved).toMatch(/dist\/index\.js$/);
-  });
-
   it("should resolve @ckb-cid/cli with createRequire", () => {
     const require = createRequire(import.meta.url);
     expect(() => require.resolve("@ckb-cid/cli")).not.toThrow();

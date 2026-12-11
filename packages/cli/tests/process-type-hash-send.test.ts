@@ -8,6 +8,10 @@ import { exampleConfigYaml, requireProcessTypeHashForSend } from "../src/config.
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 
+// Golden payload hex for blindbox with beneficiary (ab*32, type, 0x01020304) and box (cd*32, index 7)
+const GOLDEN_PAYLOAD_HEX =
+  "0x750000000c0000004500000039000000100000003000000031000000abababababababababababababababababababababababababababababababab010400000001020304300000000c0000002c000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd07000000";
+
 const sendArgs = (configPath: string) => [
   "node",
   "cid",
@@ -15,14 +19,8 @@ const sendArgs = (configPath: string) => [
   configPath,
   "intention",
   "send",
-  "--plugin",
-  "blindbox",
-  "--beneficiary",
-  resolve(repoRoot, "fixtures/blindbox-encode/beneficiary.json"),
-  "--box-tx",
-  "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-  "--box-index",
-  "7",
+  "--payload-hex",
+  GOLDEN_PAYLOAD_HEX,
 ];
 
 describe("requireProcessTypeHashForSend", () => {

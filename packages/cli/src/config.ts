@@ -130,7 +130,7 @@ export function parseConfigObject(raw: unknown): CidConfig {
     processTypeHash,
     processTypeScript,
     sequencerUrl,
-    defaultPlugin: defaultPlugin ?? "blindbox",
+    defaultPlugin,
     intentionCapacity: intentionCapacity ?? "60000000000",
     cidLockDep,
   };
@@ -179,7 +179,6 @@ export function loadConfig(opts: GlobalOpts): { path: string; config: CidConfig;
     network,
     rpcUrl: DEFAULT_TESTNET_RPC,
     cidLock: DEFAULT_TESTNET_CID_LOCK,
-    defaultPlugin: "blindbox",
     intentionCapacity: "60000000000",
   };
   return { path, config, exists: false };
@@ -231,7 +230,7 @@ cidLockDep:
 # processTypeHash: "0x…"
 
 sequencerUrl: http://127.0.0.1:9101
-defaultPlugin: blindbox
+# defaultPlugin: <plugin-id>  # optional plugin identifier
 intentionCapacity: "60000000000"
 `;
 }

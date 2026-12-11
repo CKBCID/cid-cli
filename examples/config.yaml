@@ -14,5 +14,5 @@ cidLockDep:
 # Do not leave an all-zero placeholder; send rejects 0x00…00.
 # processTypeHash: "0x…"
 sequencerUrl: http://127.0.0.1:9101
-defaultPlugin: blindbox
+# defaultPlugin: <plugin-id>  # optional plugin identifier
 intentionCapacity: "60000000000"

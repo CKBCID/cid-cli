@@ -2,7 +2,7 @@
 
 TypeScript monorepo for a globally installable **CID** developer CLI. The binary name is `cid`.
 
-Phase 1 focuses on **Intention encode / send / status** with a plugin-extensible payload path. The first Process payload plugin is Spore **blindbox** (`beneficiary Script` + inventory `OutPoint`). Process / state / sequencer commands are wired into help but stubbed.
+Phase 1 focuses on **Intention encode / send / status** with a generic payload interface accepting opaque bytes. Process / state / sequencer commands are wired into help but stubbed.
 
 ## Packages
 
@@ -11,7 +11,7 @@ Phase 1 focuses on **Intention encode / send / status** with a plugin-extensible
 | `@ckb-cid/cli` | `cid` binary |
 | `@ckb-cid/intention` | Shared `CidArgs` / `CidEntry` molecule encoder |
 | `@ckb-cid/intention-ccc` | CCC-based SDK for CID Intentions (browser + Node.js) |
-| `@ckb-cid/payload-blindbox` | Blindbox payload plugin |
+| `@ckb-cid/payload-blindbox` | Separate library: Spore blindbox payload encoder (not a CLI dependency) |
 
 ## Install (local / global)
 
@@ -56,13 +56,13 @@ cidLockDep:
 # processTypeHash: "0x…"
 
 sequencerUrl: http://127.0.0.1:9101
-defaultPlugin: blindbox
+# defaultPlugin: <plugin-id>  # optional plugin identifier
 intentionCapacity: "60000000000"
 ```
 
 Global flags: `--config <path>`, `--network <testnet|mainnet>` (must match `config.network` when both are set; otherwise config / testnet), `--json`.
 
-## Intention encode (blindbox, no private key)
+## Intention encode (generic payload, no private key)
 
 Lock args layout (CID v0.1):
 
@@ -70,26 +70,22 @@ Lock args layout (CID v0.1):
 process_type_hash[32] || molecule(CidEntry { version, user_lock, payload })
 ```
 
-`process_type_hash` is the **Process state cell TYPE_ID script hash**. Payload bytes are opaque to CID core; the blindbox plugin supplies:
+`process_type_hash` is the **Process state cell TYPE_ID script hash**. Payload bytes are **opaque** to CID core and provided via `--payload-hex`.
 
-```text
-molecule(BlindboxPayload { beneficiary: Script, box_out_point: { tx_hash, index } })
-```
-
-Documented fixture (matches serde_molecule golden vectors under `fixtures/blindbox-encode`):
+Example with generic payload:
 
 ```bash
 pnpm build
-node packages/cli/bin/cid.js --config fixtures/blindbox-encode/config.yaml intention encode \
-  --plugin blindbox \
-  --user-lock fixtures/blindbox-encode/user-lock.json \
-  --beneficiary fixtures/blindbox-encode/beneficiary.json \
-  --box-tx 0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd \
-  --box-index 7 \
+cid intention encode \
+  --process-type-hash 0x1234... \
+  --user-lock ./user-lock.json \
+  --payload-hex 0xabcd... \
   --json
 ```
 
 `--output lock-args` (default) prints hex lock args. `--output unsigned-tx` prints a JSON skeleton suitable for a wallet to fund/sign.
+
+**Plugin payloads:** To use a specific Process payload format (e.g., Spore blindbox), encode the payload separately using the appropriate library (such as `@ckb-cid/payload-blindbox`), then pass the encoded bytes via `--payload-hex`.
 
 ## Intention send (testnet only)
 
@@ -103,10 +99,8 @@ Creates a **normal user-signed CKB transaction** with a CID-locked pure-CKB empt
 ```bash
 export CID_INTENTION_PRIVKEY=0x…   # never commit
 cid --config ~/.cid/config.yaml intention send \
-  --plugin blindbox \
-  --beneficiary ./beneficiary.json \
-  --box-tx 0x… \
-  --box-index 0
+  --process-type-hash 0x1234... \
+  --payload-hex 0xabcd...
 ```
 
 The sequencer / backend remains **keyless**. This CLI never asks a daemon to hold user keys.
@@ -143,13 +137,13 @@ Encoding tests assert lock-args / blindbox bytes against serde_molecule golden v
 
 Implemented for real: `intention encode|send|status`, `doctor`, full `--help` wiring.
 
-Stubbed (help visible, exit non-zero): `process *`, `state *`, `sequencer *`, `register`, `unregister`, `blindbox *`.
+Stubbed (help visible, exit non-zero): `process *`, `state *`, `sequencer *`, `register`, `unregister`.
 
 Out of scope / not implemented: state topup, Cinnabar consume, mainnet `intention send`.
 
 ## Protocol assumptions
 
 - Encoding matches [CKBCID/ckb-common-intention-dispatcher](https://github.com/CKBCID/ckb-common-intention-dispatcher) `protocol/` (`serde_molecule` tables, `CID_VERSION = 0`).
-- Blindbox payload matches [CKBCID/cid-spore-blindbox](https://github.com/CKBCID/cid-spore-blindbox) `BlindboxPayload` (nested `BoxOutPoint` is a molecule **table**, not the blockchain.mol OutPoint struct).
+- Payload bytes are opaque to the CLI core. Process-specific payload formats are handled by separate libraries (e.g., `@ckb-cid/payload-blindbox` for Spore blindbox).
 - Built-in TYPE_ID code hash is 25 zero bytes + ASCII `TYPE_ID` (no trailing NUL).
 - Default testnet `cidLock.codeHash` is the published CID v0.1.4 Type ID from the dispatcher deployment record; refresh `cidLockDep` after migrates.

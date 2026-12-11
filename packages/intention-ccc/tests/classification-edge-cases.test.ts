@@ -334,53 +334,41 @@ describe("Classification edge cases", () => {
   });
 
   describe("Issue 3: Decode failures in queries", () => {
-    it("skips malformed cells in findIntentionsByProcess", async () => {
+    it("does not throw on malformed cells in findIntentionsByProcess", async () => {
       const processTypeHash = "0x" + "42".repeat(32);
 
-      // Mock client that returns both valid and invalid cells
+      let cellsScanned = 0;
       const mockClient = {
         addressPrefix: "ckt",
         async *findCells() {
-          // Valid cell
+          // Malformed cell 1 (too short - missing CID entry)
+          cellsScanned++;
           yield {
             cellOutput: {
-              capacity: "0x1000000000",
+              capacity: "0x3b9aca00",
               lock: ccc.Script.from({
                 codeHash: mockConfig.cidLock.codeHash,
                 hashType: mockConfig.cidLock.hashType,
-                args: processTypeHash + "00".repeat(50),
+                args: processTypeHash + "ff", // 33 bytes, no valid CID entry
               }),
             },
-            data: "0x" + "aa".repeat(100), // Valid-ish data
+            data: "0x",
             outPoint: { txHash: "0x" + "11".repeat(32), index: 0n },
           };
 
-          // Malformed cell (will fail decode)
+          // Malformed cell 2 (invalid molecule encoding)
+          cellsScanned++;
           yield {
             cellOutput: {
-              capacity: "0x1000000000",
+              capacity: "0x3b9aca00",
               lock: ccc.Script.from({
                 codeHash: mockConfig.cidLock.codeHash,
                 hashType: mockConfig.cidLock.hashType,
-                args: processTypeHash + "ff", // Too short / malformed
+                args: processTypeHash + "ffff" + "00".repeat(50), // Invalid molecule
               }),
             },
             data: "0x",
             outPoint: { txHash: "0x" + "22".repeat(32), index: 0n },
-          };
-
-          // Another valid cell
-          yield {
-            cellOutput: {
-              capacity: "0x1000000000",
-              lock: ccc.Script.from({
-                codeHash: mockConfig.cidLock.codeHash,
-                hashType: mockConfig.cidLock.hashType,
-                args: processTypeHash + "00".repeat(50),
-              }),
-            },
-            data: "0x" + "bb".repeat(100),
-            outPoint: { txHash: "0x" + "33".repeat(32), index: 0n },
           };
         },
         async getTransaction() {
@@ -388,6 +376,7 @@ describe("Classification edge cases", () => {
         },
       } as unknown as ccc.Client;
 
+      // Key assertion: this should NOT throw even with malformed cells
       const results = await findIntentionsByProcess(
         mockClient,
         mockConfig,
@@ -395,11 +384,10 @@ describe("Classification edge cases", () => {
         10,
       );
 
-      // Should skip the malformed cell and return only valid ones
-      // Note: This test might return 0 results if decodeCidArgs fails on our mock data,
-      // but it should NOT throw an error - that's the key assertion
+      // Should have scanned cells but returned none (all malformed)
+      expect(cellsScanned).toBe(2);
       expect(Array.isArray(results)).toBe(true);
-      // The important part is that it didn't throw
+      expect(results.length).toBe(0); // All cells were malformed
     });
   });
 });

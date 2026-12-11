@@ -64,6 +64,45 @@ describe("@ckb-cid/intention-ccc utils", () => {
       const restored = fromCkbScript(ckb);
       expect(restored.hash()).toBe(original.hash());
     });
+
+    it("supports data2 hashType (4)", () => {
+      const cccScript = ccc.Script.from({
+        codeHash: "0x1111111111111111111111111111111111111111111111111111111111111111",
+        hashType: "data2",
+        args: "0xaabb",
+      });
+
+      const ckbScript = toCkbScript(cccScript);
+      expect(ckbScript.hashType).toBe(4);
+
+      const restored = fromCkbScript(ckbScript);
+      expect(restored.hashType).toBe("data2");
+      expect(restored.hash()).toBe(cccScript.hash());
+    });
+
+    it("converts all hashTypes correctly both directions", () => {
+      const hashTypes: Array<["data" | "type" | "data1" | "data2", 0 | 1 | 2 | 4]> = [
+        ["data", 0],
+        ["type", 1],
+        ["data1", 2],
+        ["data2", 4],
+      ];
+
+      for (const [cccType, numericType] of hashTypes) {
+        const cccScript = ccc.Script.from({
+          codeHash: "0x" + "ff".repeat(32),
+          hashType: cccType,
+          args: "0x1234",
+        });
+
+        const ckbScript = toCkbScript(cccScript);
+        expect(ckbScript.hashType).toBe(numericType);
+
+        const restored = fromCkbScript(ckbScript);
+        expect(restored.hashType).toBe(cccType);
+        expect(restored.hash()).toBe(cccScript.hash());
+      }
+    });
   });
 
   describe("occupiedCapacity", () => {

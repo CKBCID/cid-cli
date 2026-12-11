@@ -50,8 +50,8 @@ export async function findIntentionsByProcess(
     args: ccc.hexFrom(processTypeHashBytes), // Prefix search
   });
 
-  const cells: ccc.Cell[] = [];
-  let count = 0;
+  // Decode and collect valid cells until we have enough results
+  const decoded: IntentionCell[] = [];
   for await (const cell of client.findCells(
     {
       script: intentionLock,
@@ -61,18 +61,14 @@ export async function findIntentionsByProcess(
     },
     "asc",
   )) {
-    cells.push(cell);
-    count++;
-    if (count >= limit) {
-      break;
-    }
-  }
-  // Decode cells, skipping malformed ones
-  const decoded: IntentionCell[] = [];
-  for (const cell of cells) {
     try {
       const intention = await decodeIntentionCell(client, cell, "live");
       decoded.push(intention);
+      
+      // Stop once we have enough valid results
+      if (decoded.length >= limit) {
+        break;
+      }
     } catch {
       // Skip malformed cells (invalid CID entry encoding)
       continue;

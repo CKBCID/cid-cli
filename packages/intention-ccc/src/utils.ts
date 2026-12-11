@@ -23,11 +23,22 @@ export function toCccHex(hex: string): ccc.Hex {
  */
 export function toCkbScript(script: ccc.ScriptLike): {
   codeHash: Uint8Array;
-  hashType: 0 | 1 | 2;
+  hashType: 0 | 1 | 2 | 4;
   args: Uint8Array;
 } {
   const s = ccc.Script.from(script);
-  const hashType: 0 | 1 | 2 = s.hashType === "type" ? 1 : s.hashType === "data" ? 0 : 2;
+  let hashType: 0 | 1 | 2 | 4;
+  if (s.hashType === "type") {
+    hashType = 1;
+  } else if (s.hashType === "data") {
+    hashType = 0;
+  } else if (s.hashType === "data1") {
+    hashType = 2;
+  } else if (s.hashType === "data2") {
+    hashType = 4;
+  } else {
+    throw new Error(`Unknown hashType: ${s.hashType}`);
+  }
   return {
     codeHash: hexToBytes(s.codeHash),
     hashType,
@@ -46,7 +57,20 @@ export function fromCkbScript(script: {
   const codeHash =
     typeof script.codeHash === "string" ? script.codeHash : ccc.hexFrom(script.codeHash);
   const args = typeof script.args === "string" ? script.args : ccc.hexFrom(script.args);
-  const hashType = script.hashType === 0 ? "data" : script.hashType === 1 ? "type" : "data1";
+  
+  let hashType: "data" | "type" | "data1" | "data2";
+  if (script.hashType === 0) {
+    hashType = "data";
+  } else if (script.hashType === 1) {
+    hashType = "type";
+  } else if (script.hashType === 2) {
+    hashType = "data1";
+  } else if (script.hashType === 4) {
+    hashType = "data2";
+  } else {
+    throw new Error(`Unknown hashType: ${script.hashType}`);
+  }
+  
   return ccc.Script.from({
     codeHash,
     hashType,

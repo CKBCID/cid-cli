@@ -10,6 +10,7 @@ Phase 1 focuses on **Intention encode / send / status** with a plugin-extensible
 |---------|------|
 | `@ckb-cid/cli` | `cid` binary |
 | `@ckb-cid/intention` | Shared `CidArgs` / `CidEntry` molecule encoder |
+| `@ckb-cid/intention-ccc` | CCC-based SDK for CID Intentions (browser + Node.js) |
 | `@ckb-cid/payload-blindbox` | Blindbox payload plugin |
 
 ## Install (local / global)

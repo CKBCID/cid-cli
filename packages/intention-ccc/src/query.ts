@@ -67,9 +67,18 @@ export async function findIntentionsByProcess(
       break;
     }
   }
-  return Promise.all(
-    cells.map((cell) => decodeIntentionCell(client, cell, "live")),
-  );
+  // Decode cells, skipping malformed ones
+  const decoded: IntentionCell[] = [];
+  for (const cell of cells) {
+    try {
+      const intention = await decodeIntentionCell(client, cell, "live");
+      decoded.push(intention);
+    } catch {
+      // Skip malformed cells (invalid CID entry encoding)
+      continue;
+    }
+  }
+  return decoded;
 }
 
 /**
@@ -110,7 +119,13 @@ export async function findIntentionsByUser(
     },
     "asc",
   )) {
-    const decoded = await decodeIntentionCell(client, cell, "live");
+    let decoded: IntentionCell;
+    try {
+      decoded = await decodeIntentionCell(client, cell, "live");
+    } catch {
+      // Skip malformed cells (invalid CID entry encoding)
+      continue;
+    }
     
     // Check if this Intention belongs to the target user
     const embeddedUserLock = fromCkbScript(decoded.userLock);
@@ -302,29 +317,40 @@ export async function classifySettlementHop(
   // Fetch input cells to check locks and types
   let userLockInInputs = false;
   let processInInputs = false;
+  let inputResolutionFailed = false;
 
   for (const input of tx.inputs) {
     try {
       const cell = await input.getCell(client);
-      if (cell) {
-        // Check if input has User Lock
-        if (cell.cellOutput.lock.hash() === userLockHash) {
-          userLockInInputs = true;
-        }
-        
-        // Check if input has Process state cell (TYPE_ID type script whose hash = processTypeHash)
-        // Per protocol: processTypeHash is the script hash of the Process TYPE_ID type script
-        if (cell.cellOutput.type) {
-          const typeScriptHash = cell.cellOutput.type.hash();
-          if (typeScriptHash === processTypeHashHex) {
-            processInInputs = true;
-          }
+      if (!cell) {
+        // Cell not found - cannot reliably classify
+        inputResolutionFailed = true;
+        continue;
+      }
+      
+      // Check if input has User Lock
+      if (cell.cellOutput.lock.hash() === userLockHash) {
+        userLockInInputs = true;
+      }
+      
+      // Check if input has Process state cell (TYPE_ID type script whose hash = processTypeHash)
+      // Per protocol: processTypeHash is the script hash of the Process TYPE_ID type script
+      if (cell.cellOutput.type) {
+        const typeScriptHash = cell.cellOutput.type.hash();
+        if (typeScriptHash === processTypeHashHex) {
+          processInInputs = true;
         }
       }
     } catch {
-      // If we can't fetch the cell, continue
+      // If we can't fetch the cell, we cannot reliably classify
+      inputResolutionFailed = true;
       continue;
     }
+  }
+
+  // If input resolution failed, return unknown rather than a potentially wrong classification
+  if (inputResolutionFailed) {
+    return "unknown";
   }
 
   // Check outputs for User Lock refund and Process Type ID
@@ -346,17 +372,21 @@ export async function classifySettlementHop(
 
   // Classify per protocol hop table:
   // 1. digest_ok: Process Type ID in BOTH inputs and outputs (matching pair)
-  if (processInInputs && processInOutputs) {
+  const processMatched = processInInputs && processInOutputs;
+  if (processMatched) {
     return "digest_ok";
   }
 
+  // For non-digest_ok paths (refund or timeout), Process must NOT be paired
+  // Per root.rs: digest_ok requires Process in both; otherwise refund/timeout paths apply
+
   // 2. digest_incompatible: No Process pair, refund to User Lock, User Lock ABSENT from inputs
-  if (!processInInputs && !processInOutputs && userLockInOutputs && !userLockInInputs) {
+  if (!processMatched && userLockInOutputs && !userLockInInputs) {
     return "digest_incompatible";
   }
 
   // 3. timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
-  if (userLockInInputs && !processInInputs && !processInOutputs && userLockInOutputs) {
+  if (!processMatched && userLockInInputs && userLockInOutputs) {
     return "timeout_burn";
   }
 

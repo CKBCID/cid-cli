@@ -290,7 +290,7 @@ describe("Classification edge cases", () => {
       ).rejects.toThrow("Cell not found");
     });
 
-    it("returns unknown when getCell returns null", async () => {
+    it("returns unknown when spending tx matches none of the three hop patterns", async () => {
       const processType = ccc.Script.from({
         codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
         hashType: "type",
@@ -310,12 +310,21 @@ describe("Classification edge cases", () => {
         args: ccc.hexFrom(userLock.args),
       });
 
+      const otherLockScript = ccc.Script.from({
+        codeHash: "0x" + "22".repeat(32),
+        hashType: "type",
+        args: "0xccdd",
+      });
+
+      // Create a spending tx that doesn't match any pattern:
+      // - No Process pair (not digest_ok)
+      // - User Lock NOT in outputs (not digest_incompatible or timeout_burn)
       const spendingTx = ccc.Transaction.from({
         inputs: [],
         outputs: [
           {
             capacity: "0x0",
-            lock: userLockScript,
+            lock: otherLockScript, // Different lock, not user lock
           },
         ],
         outputsData: ["0x"],
@@ -332,9 +341,15 @@ describe("Classification edge cases", () => {
         }),
       );
 
-      // getCell returns null (cell not found)
+      // Mock getCell to return a cell with neither user lock nor process type
       for (const input of spendingTx.inputs) {
-        (input as any).getCell = async () => null;
+        (input as any).getCell = async () => ({
+          cellOutput: {
+            capacity: "0x0",
+            lock: otherLockScript,
+          },
+          data: "0x",
+        });
       }
 
       const hop = await classifySettlementHop(
@@ -344,7 +359,7 @@ describe("Classification edge cases", () => {
         processTypeHash,
       );
 
-      // Input resolution failed (null) → should return unknown
+      // Matches none of digest_ok/digest_incompatible/timeout_burn → fallback "unknown"
       expect(hop).toBe("unknown");
     });
   });

@@ -351,7 +351,7 @@ export async function findSpendingTransaction(
  * - digest_ok: Process Type ID in both inputs and outputs (matching pair)
  * - digest_incompatible: No Process pair, refund to User Lock, User Lock absent from inputs
  * - timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
- * - unknown: Cannot classify (input cell resolution failed)
+ * - unknown: Spending transaction structure matches none of the above patterns (fallback)
  * 
  * @throws Error if RPC lookup fails (network errors, etc.)
  */
@@ -366,18 +366,13 @@ export async function classifySettlementHop(
   const processTypeHashHex = ccc.hexFrom(processTypeHash);
 
   // Fetch input cells to check locks and types
+  // Note: CCC's getCell throws on missing/unresolvable cells rather than returning null
   let userLockInInputs = false;
   let processInInputs = false;
-  let inputResolutionFailed = false;
 
   for (const input of tx.inputs) {
-    // getCell can throw on network errors - let them propagate
+    // getCell throws on network errors or missing cells - let them propagate
     const cell = await input.getCell(client);
-    if (!cell) {
-      // Cell not found - cannot reliably classify (cell was spent/pruned)
-      inputResolutionFailed = true;
-      continue;
-    }
     
     // Check if input has User Lock
     if (cell.cellOutput.lock.hash() === userLockHash) {
@@ -392,11 +387,6 @@ export async function classifySettlementHop(
         processInInputs = true;
       }
     }
-  }
-
-  // If input resolution failed, return unknown rather than a potentially wrong classification
-  if (inputResolutionFailed) {
-    return "unknown";
   }
 
   // Check outputs for User Lock refund and Process Type ID

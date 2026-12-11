@@ -118,17 +118,19 @@ export async function findIntentionsByUser(
     "asc",
   )) {
     let decoded: IntentionCell;
+    let embeddedUserLock: ccc.Script;
     try {
       decoded = await decodeIntentionCell(client, cell, "live");
+      // fromCkbScript can throw on unsupported hashType - treat as malformed cell
+      embeddedUserLock = fromCkbScript(decoded.userLock);
     } catch (error) {
-      // Skip malformed cells (invalid CID entry molecule encoding)
+      // Skip malformed cells (invalid CID entry molecule encoding or unsupported hashType)
       // For live cells, decodeIntentionCell only throws on malformed data, not network errors
       // Network errors would propagate from the outer findCells iterator
       continue;
     }
     
     // Check if this Intention belongs to the target user
-    const embeddedUserLock = fromCkbScript(decoded.userLock);
     if (embeddedUserLock.hash() === targetUserLockHash) {
       results.push(decoded);
       
@@ -349,6 +351,9 @@ export async function findSpendingTransaction(
  * - digest_ok: Process Type ID in both inputs and outputs (matching pair)
  * - digest_incompatible: No Process pair, refund to User Lock, User Lock absent from inputs
  * - timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
+ * - unknown: Cannot classify (input cell resolution failed)
+ * 
+ * @throws Error if RPC lookup fails (network errors, etc.)
  */
 export async function classifySettlementHop(
   client: ccc.Client,
@@ -366,31 +371,26 @@ export async function classifySettlementHop(
   let inputResolutionFailed = false;
 
   for (const input of tx.inputs) {
-    try {
-      const cell = await input.getCell(client);
-      if (!cell) {
-        // Cell not found - cannot reliably classify
-        inputResolutionFailed = true;
-        continue;
-      }
-      
-      // Check if input has User Lock
-      if (cell.cellOutput.lock.hash() === userLockHash) {
-        userLockInInputs = true;
-      }
-      
-      // Check if input has Process state cell (TYPE_ID type script whose hash = processTypeHash)
-      // Per protocol: processTypeHash is the script hash of the Process TYPE_ID type script
-      if (cell.cellOutput.type) {
-        const typeScriptHash = cell.cellOutput.type.hash();
-        if (typeScriptHash === processTypeHashHex) {
-          processInInputs = true;
-        }
-      }
-    } catch {
-      // If we can't fetch the cell, we cannot reliably classify
+    // getCell can throw on network errors - let them propagate
+    const cell = await input.getCell(client);
+    if (!cell) {
+      // Cell not found - cannot reliably classify (cell was spent/pruned)
       inputResolutionFailed = true;
       continue;
+    }
+    
+    // Check if input has User Lock
+    if (cell.cellOutput.lock.hash() === userLockHash) {
+      userLockInInputs = true;
+    }
+    
+    // Check if input has Process state cell (TYPE_ID type script whose hash = processTypeHash)
+    // Per protocol: processTypeHash is the script hash of the Process TYPE_ID type script
+    if (cell.cellOutput.type) {
+      const typeScriptHash = cell.cellOutput.type.hash();
+      if (typeScriptHash === processTypeHashHex) {
+        processInInputs = true;
+      }
     }
   }
 
@@ -445,7 +445,8 @@ export async function classifySettlementHop(
  *
  * @param client - CCC Client instance
  * @param intentionCell - Decoded Intention cell
- * @returns True if timeout has been reached
+ * @returns true if timeout reached, false if not yet reached or transaction not confirmed
+ * @throws Error if RPC lookup fails (network errors, etc.)
  */
 export async function isTimeoutReached(
   client: ccc.Client,
@@ -455,19 +456,16 @@ export async function isTimeoutReached(
     return false;
   }
 
-  try {
-    // Get the transaction that created the Intention
-    const txWithStatus = await client.getTransaction(intentionCell.outPoint.txHash);
-    if (!txWithStatus || !txWithStatus.blockNumber) {
-      return false; // Transaction not confirmed
-    }
-
-    const packHeight = txWithStatus.blockNumber;
-    const tipHeader = await client.getTipHeader();
-    const judgeHeight = tipHeader.number;
-
-    return judgeHeight - packHeight >= TIMEOUT_BLOCKS;
-  } catch {
-    return false;
+  // Get the transaction that created the Intention
+  // RPC errors propagate to the caller
+  const txWithStatus = await client.getTransaction(intentionCell.outPoint.txHash);
+  if (!txWithStatus || !txWithStatus.blockNumber) {
+    return false; // Transaction not confirmed
   }
+
+  const packHeight = txWithStatus.blockNumber;
+  const tipHeader = await client.getTipHeader();
+  const judgeHeight = tipHeader.number;
+
+  return judgeHeight - packHeight >= TIMEOUT_BLOCKS;
 }

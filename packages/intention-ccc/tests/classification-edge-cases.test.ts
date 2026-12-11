@@ -284,15 +284,10 @@ describe("Classification edge cases", () => {
         };
       }
 
-      const hop = await classifySettlementHop(
-        mockClient,
-        spendingTx,
-        userLock,
-        processTypeHash,
-      );
-
-      // Input resolution failed → should return unknown
-      expect(hop).toBe("unknown");
+      // Input resolution error should propagate (not return "unknown")
+      await expect(
+        classifySettlementHop(mockClient, spendingTx, userLock, processTypeHash)
+      ).rejects.toThrow("Cell not found");
     });
 
     it("returns unknown when getCell returns null", async () => {

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { ccc } from "@ckb-ccc/core";
-import { findIntentionsByProcess, findIntentionsByUser, getIntention } from "../src/query.js";
-import type { CidConfig } from "../src/types.js";
+import {
+  findIntentionsByProcess,
+  findIntentionsByUser,
+  getIntention,
+  isTimeoutReached,
+  classifySettlementHop,
+} from "../src/query.js";
+import type { CidConfig, IntentionCell } from "../src/types.js";
 
 // Mock config
 const mockConfig: CidConfig = {
@@ -348,14 +354,12 @@ describe("getIntention status detection", () => {
     const mockClient = {
       addressPrefix: "ckt",
       async getCellLive() {
-        return {
-          cell: {
-            cellOutput: mockTx.outputs[0],
-            outputData: "0x",
-          },
-          blockNumber: 1000n,
-          outPoint: { txHash, index: 0 },
-        };
+        // Return a proper ccc.Cell, not a wrapper
+        return ccc.Cell.from({
+          cellOutput: mockTx.outputs[0],
+          outputData: "0x",
+          outPoint: { txHash, index: 0n },
+        });
       },
       async getTransaction(hash: string) {
         if (hash === txHash) {
@@ -371,6 +375,116 @@ describe("getIntention status detection", () => {
     
     // Error should propagate (malformed CID args), not return null
     await expect(getIntention(mockClient, txHash, 0)).rejects.toThrow();
+  });
+
+  it("throws error when isTimeoutReached RPC fails", async () => {
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getTransaction() {
+        throw new Error("RPC connection failed");
+      },
+    } as unknown as ccc.Client;
+
+    // Error should propagate, not return false
+    await expect(isTimeoutReached(mockClient, mockIntention)).rejects.toThrow("RPC connection failed");
+  });
+
+  it("throws error when classifySettlementHop input cell lookup fails", async () => {
+    const txHash = "0x" + "bb".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      inputs: [
+        {
+          previousOutput: { txHash: "0x" + "11".repeat(32), index: 0n },
+          since: 0n,
+        },
+      ],
+      outputs: [],
+      outputsData: [],
+    });
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCell() {
+        throw new Error("Network error fetching cell");
+      },
+    } as unknown as ccc.Client;
+
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+
+    // Error should propagate, not return "unknown"
+    await expect(classifySettlementHop(mockClient, mockTx, userLock, processTypeHash))
+      .rejects.toThrow("Network error fetching cell");
+  });
+
+  it("skips cells with unsupported hashType in findIntentionsByUser", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    // Create a cell with unsupported hashType (3 is not supported)
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 3, // Unsupported
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    
+    const cidArgs = createCidArgs({
+      processTypeHash: new Uint8Array(32).fill(0x42),
+      userLock,
+      payloadData: new Uint8Array([1, 2, 3]),
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const mockCell = ccc.Cell.from({
+      cellOutput: {
+        capacity: 100_00000000n,
+        lock: ccc.Script.from({
+          codeHash: mockConfig.cidLock.codeHash,
+          hashType: mockConfig.cidLock.hashType,
+          args: ccc.hexFrom(lockArgsBytes),
+        }),
+      },
+      outputData: "0x",
+      outPoint: { txHash: "0x" + "aa".repeat(32), index: 0n },
+    });
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield mockCell;
+      },
+    } as unknown as ccc.Client;
+
+    const targetUserLock = ccc.Script.from({
+      codeHash: ccc.hexFrom(userLock.codeHash),
+      hashType: "type",
+      args: ccc.hexFrom(userLock.args),
+    });
+
+    // Should skip the cell with unsupported hashType, not throw
+    const results = await findIntentionsByUser(mockClient, mockConfig, targetUserLock);
+    expect(results).toEqual([]);
   });
 
   it("returns null when transaction not found", async () => {

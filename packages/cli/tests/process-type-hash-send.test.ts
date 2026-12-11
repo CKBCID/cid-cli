@@ -5,8 +5,30 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/index.js";
 import { exampleConfigYaml, requireProcessTypeHashForSend } from "../src/config.js";
+import { bytesToHex } from "@ckb-cid/intention";
+import {
+  blindboxPayloadFromJson,
+  encodeBlindboxPayload,
+} from "@ckb-cid/payload-blindbox";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
+
+// Pre-encode a sample payload for testing
+const samplePayloadHex = bytesToHex(
+  encodeBlindboxPayload(
+    blindboxPayloadFromJson({
+      beneficiary: {
+        code_hash: "0x" + "ab".repeat(32),
+        hash_type: "type",
+        args: "0x01020304",
+      },
+      box_out_point: {
+        tx_hash: "0x" + "cd".repeat(32),
+        index: 7,
+      },
+    }),
+  ),
+);
 
 const sendArgs = (configPath: string) => [
   "node",
@@ -15,14 +37,8 @@ const sendArgs = (configPath: string) => [
   configPath,
   "intention",
   "send",
-  "--plugin",
-  "blindbox",
-  "--beneficiary",
-  resolve(repoRoot, "fixtures/blindbox-encode/beneficiary.json"),
-  "--box-tx",
-  "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-  "--box-index",
-  "7",
+  "--payload-hex",
+  samplePayloadHex,
 ];
 
 describe("requireProcessTypeHashForSend", () => {

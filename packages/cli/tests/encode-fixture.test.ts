@@ -2,6 +2,11 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildProgram } from "../src/index.js";
+import { bytesToHex, hexToBytes } from "@ckb-cid/intention";
+import {
+  blindboxPayloadFromJson,
+  encodeBlindboxPayload,
+} from "@ckb-cid/payload-blindbox";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 
@@ -13,7 +18,23 @@ describe("intention encode fixture", () => {
     vi.restoreAllMocks();
   });
 
-  it("matches serde_molecule golden lock-args via CLI", async () => {
+  it("matches serde_molecule golden lock-args via CLI with pre-encoded payload", async () => {
+    // Encode blindbox payload separately (using the library in test, not in CLI)
+    const payloadData = encodeBlindboxPayload(
+      blindboxPayloadFromJson({
+        beneficiary: {
+          code_hash: "0x" + "ab".repeat(32),
+          hash_type: "type",
+          args: "0x01020304",
+        },
+        box_out_point: {
+          tx_hash: "0x" + "cd".repeat(32),
+          index: 7,
+        },
+      }),
+    );
+    const payloadHex = bytesToHex(payloadData);
+
     const chunks: string[] = [];
     vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array) => {
       chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
@@ -31,16 +52,10 @@ describe("intention encode fixture", () => {
       "--json",
       "intention",
       "encode",
-      "--plugin",
-      "blindbox",
       "--user-lock",
       resolve(repoRoot, "fixtures/blindbox-encode/user-lock.json"),
-      "--beneficiary",
-      resolve(repoRoot, "fixtures/blindbox-encode/beneficiary.json"),
-      "--box-tx",
-      "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-      "--box-index",
-      "7",
+      "--payload-hex",
+      payloadHex,
     ]);
 
     const parsed = JSON.parse(chunks.join("")) as { lockArgs: string };

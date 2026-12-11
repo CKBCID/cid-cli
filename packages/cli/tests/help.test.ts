@@ -49,7 +49,6 @@ describe("cid help surface", () => {
       "unregister",
       "intention",
       "doctor",
-      "blindbox",
     ]) {
       expect(out).toContain(name);
     }

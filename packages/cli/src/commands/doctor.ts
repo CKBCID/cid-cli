@@ -51,7 +51,7 @@ export function registerDoctorCommand(parent: Command, getGlobals: () => GlobalO
       });
 
       // Package wiring
-      for (const pkg of ["@ckb-cid/intention", "@ckb-cid/payload-blindbox", "@ckb-cid/cli"]) {
+      for (const pkg of ["@ckb-cid/intention", "@ckb-cid/cli"]) {
         try {
           require.resolve(pkg);
           checks.push({ name: `package:${pkg}`, ok: true, detail: "resolvable" });

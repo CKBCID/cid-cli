@@ -2,7 +2,6 @@ import { Command } from "commander";
 import { registerDoctorCommand } from "./commands/doctor.js";
 import { registerIntentionCommands } from "./commands/intention.js";
 import {
-  registerBlindboxCommands,
   registerProcessCommands,
   registerRegisterCommands,
   registerSequencerCommands,
@@ -45,7 +44,6 @@ export function buildProgram(): Command {
   registerRegisterCommands(program);
   registerIntentionCommands(program, getGlobals);
   registerDoctorCommand(program, getGlobals);
-  registerBlindboxCommands(program);
 
   program.configureHelp({
     sortSubcommands: true,

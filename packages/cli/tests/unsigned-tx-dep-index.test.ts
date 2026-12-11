@@ -81,6 +81,21 @@ describe("unsigned-tx cidLockDep.index", () => {
   });
 
   it("CLI unsigned-tx encode keeps hex cidLockDep.index from config", async () => {
+    // Encode blindbox payload separately (using the library in test, not in CLI)
+    const payloadData = encodeBlindboxPayload(
+      blindboxPayloadFromJson({
+        beneficiary: {
+          code_hash: "0x" + "ab".repeat(32),
+          hash_type: "type",
+          args: "0x01020304",
+        },
+        box_out_point: {
+          tx_hash: "0x" + "cd".repeat(32),
+          index: 7,
+        },
+      }),
+    );
+    
     const dir = mkdtempSync(join(tmpdir(), "cid-dep-"));
     const configPath = join(dir, "config.yaml");
     writeFileSync(
@@ -94,7 +109,6 @@ cidLockDep:
   txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
   index: "0x1"
 processTypeHash: "0x0000000000000000000000000000000000000000000000000000000000000042"
-defaultPlugin: blindbox
 intentionCapacity: "60000000000"
 `,
     );
@@ -107,6 +121,9 @@ intentionCapacity: "60000000000"
 
     const program = buildProgram();
     program.exitOverride();
+    
+    const { bytesToHex } = await import("@ckb-cid/intention");
+    
     await program.parseAsync([
       "node",
       "cid",
@@ -117,16 +134,10 @@ intentionCapacity: "60000000000"
       "encode",
       "--output",
       "unsigned-tx",
-      "--plugin",
-      "blindbox",
       "--user-lock",
       resolve(repoRoot, "fixtures/blindbox-encode/user-lock.json"),
-      "--beneficiary",
-      resolve(repoRoot, "fixtures/blindbox-encode/beneficiary.json"),
-      "--box-tx",
-      "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-      "--box-index",
-      "7",
+      "--payload-hex",
+      bytesToHex(payloadData),
     ]);
 
     const parsed = JSON.parse(chunks.join("")) as {

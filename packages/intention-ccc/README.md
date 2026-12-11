@@ -1,0 +1,252 @@
+# @ckb-cid/intention-ccc
+
+CCC-based SDK for CID (Common Intention Dispatch) Intention sending and receiving. This package provides a complete, independently usable interface for working with CID Intentions on CKB, powered by [CCC (CKB's Common Chains Connector)](https://github.com/ckb-devrel/ccc).
+
+## Features
+
+- ✅ **Send Intentions**: Build, sign, and broadcast CKB and xUDT Intention cells
+- ✅ **Query Intentions**: Find and decode live Intention cells by Process or User Lock
+- ✅ **Timeout Reclaim**: Build and send timeout_burn transactions to recover expired Intentions
+- ✅ **Browser + Node**: Works in both environments
+- ✅ **TypeScript**: Full type definitions included
+- ✅ **Independent**: No CLI dependencies, importable by any project
+
+## Installation
+
+```bash
+npm install @ckb-cid/intention-ccc @ckb-ccc/core
+# or
+pnpm add @ckb-cid/intention-ccc @ckb-ccc/core
+# or
+yarn add @ckb-cid/intention-ccc @ckb-ccc/core
+```
+
+## Configuration
+
+The SDK requires CID lock configuration (Type ID reference to the deployed CID code cell):
+
+```typescript
+import { CidConfig, DEFAULT_TESTNET_CID_LOCK } from "@ckb-cid/intention-ccc";
+
+// Testnet configuration (default)
+const config: CidConfig = {
+  cidLock: DEFAULT_TESTNET_CID_LOCK,
+  cidLockDep: {
+    outPoint: {
+      txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+      index: 0,
+    },
+    depType: "code",
+  },
+};
+```
+
+For mainnet or custom deployments, provide your own `cidLock` configuration with the correct Type ID code hash.
+
+## Usage
+
+### 1. Send a CKB Intention
+
+```typescript
+import { ccc } from "@ckb-ccc/core";
+import { sendIntention } from "@ckb-cid/intention-ccc";
+
+// Initialize CCC client and signer
+const client = new ccc.ClientPublicTestnet(); // or ClientPublicMainnet
+const signer = new ccc.SignerCkbPrivateKey(client, "0x..."); // or other signer
+
+// Send a pure CKB Intention
+const result = await sendIntention(
+  signer,
+  config,
+  "0x..." + "42".repeat(31), // Process Type ID (32 bytes hex)
+  new Uint8Array([1, 2, 3, 4]), // Opaque payload from Process plugin
+  60_000_000_000n, // 600 CKB capacity in shannons
+);
+
+console.log(`Intention created: ${result.txHash}#${result.intentionOutPoint.index}`);
+```
+
+### 2. Send an xUDT Intention
+
+```typescript
+import { sendIntention } from "@ckb-cid/intention-ccc";
+
+// Define the xUDT asset
+const xUdt = {
+  typeScript: ccc.Script.from({
+    codeHash: "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95",
+    hashType: "data1",
+    args: "0x...", // xUDT owner lock hash
+  }),
+  amount: 1_000_000n, // Amount to commit in the Intention
+};
+
+const result = await sendIntention(
+  signer,
+  config,
+  processTypeHash,
+  payloadData,
+  10_000_000_000n, // Intention capacity (can use occupied capacity for xUDT)
+  xUdt,
+);
+```
+
+### 3. Find Intentions by Process
+
+```typescript
+import { findIntentionsByProcess } from "@ckb-cid/intention-ccc";
+
+const intentions = await findIntentionsByProcess(
+  client,
+  config,
+  "0x..." + "42".repeat(31), // Process Type ID
+  100, // Limit
+);
+
+for (const intention of intentions) {
+  console.log(`Intention at ${intention.outPoint.txHash}#${intention.outPoint.index}`);
+  console.log(`  Capacity: ${intention.capacity} shannons`);
+  console.log(`  Status: ${intention.status}`);
+  console.log(`  Process: ${intention.processTypeHash}`);
+  console.log(`  Payload: ${intention.payload.length} bytes`);
+
+  if (intention.xUdt) {
+    console.log(`  xUDT amount: ${intention.xUdt.amount}`);
+  }
+}
+```
+
+### 4. Find Intentions by User Lock
+
+```typescript
+import { findIntentionsByUser } from "@ckb-cid/intention-ccc";
+
+const userLock = await signer.getRecommendedAddressObj();
+const myIntentions = await findIntentionsByUser(
+  client,
+  config,
+  userLock.script,
+  1000, // Scan limit
+);
+
+console.log(`Found ${myIntentions.length} Intentions for user`);
+```
+
+### 5. Check Timeout and Reclaim
+
+```typescript
+import {
+  getIntention,
+  isTimeoutReached,
+  reclaimTimeout,
+} from "@ckb-cid/intention-ccc";
+
+// Get a specific Intention
+const intention = await getIntention(client, txHash, 0);
+if (!intention) {
+  console.log("Intention not found or already spent");
+  return;
+}
+
+// Check if timeout has been reached (10800 blocks ~ 36 hours)
+const canReclaim = await isTimeoutReached(client, intention);
+if (canReclaim) {
+  console.log("Timeout reached, reclaiming...");
+  const result = await reclaimTimeout(signer, config, intention);
+  console.log(`Reclaimed via timeout_burn: ${result.txHash}`);
+} else {
+  console.log("Timeout not reached yet");
+}
+```
+
+### 6. Estimate Costs
+
+```typescript
+import { estimateIntentionCost, estimateTimeoutReclaimFee } from "@ckb-cid/intention-ccc";
+
+// Estimate total cost for sending an Intention
+const totalCost = await estimateIntentionCost(
+  client,
+  config,
+  processTypeHash,
+  payloadData,
+  60_000_000_000n,
+);
+console.log(`Estimated total cost: ${totalCost} shannons`);
+
+// Estimate fee for timeout reclaim
+const reclaimFee = await estimateTimeoutReclaimFee(client, intention);
+console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
+```
+
+## API Reference
+
+### Send Functions
+
+- `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell
+- `estimateIntentionCost(client, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate total cost
+
+### Query Functions
+
+- `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process Type ID
+- `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock
+- `getIntention(client, txHash, index)`: Get a specific Intention cell
+- `isTimeoutReached(client, intentionCell)`: Check if timeout has been reached
+
+### Timeout Functions
+
+- `reclaimTimeout(signer, config, intentionCell, feeRate?)`: Build and send a timeout_burn transaction
+- `estimateTimeoutReclaimFee(client, intentionCell, feeRate?)`: Estimate reclaim fee
+- `canReclaimTimeout(signer, intentionCell)`: Check if signer controls the User Lock
+
+### Types
+
+```typescript
+interface CidConfig {
+  cidLock: CidLockConfig;
+  cidLockDep: CidLockDepConfig;
+}
+
+interface IntentionCell {
+  cell: Cell;
+  outPoint: { txHash: string; index: number };
+  processTypeHash: string;
+  userLock: { codeHash: string; hashType: number; args: Uint8Array };
+  payload: Uint8Array;
+  capacity: bigint;
+  xUdt?: { typeScript: Script; amount: bigint };
+  status: "live" | "spent" | "pending" | "unknown";
+  settlementHop?: "digest_ok" | "digest_incompatible" | "timeout_burn" | "unknown";
+  spentTxHash?: string;
+}
+```
+
+## Protocol Notes
+
+CID v0.1 defines three settlement paths:
+
+1. **digest_ok**: Process executes the Intention (Process Type ID in both inputs and outputs, no User Lock signature required)
+2. **digest_incompatible**: Keyless refund to User Lock (capacity may be shaved by up to 0.01 CKB for miner fee)
+3. **timeout_burn**: User-signed timeout reclaim after 10800 blocks (~36 hours), exact refund
+
+This SDK handles **user-side operations**: sending Intentions and reclaiming timeouts. Process execution (digest_ok, digest_incompatible) is performed by the Process sequencer/SSRI backend, not by end users.
+
+## Protocol Source
+
+- **Protocol Repo**: [CKBCID/ckb-common-intention-dispatcher](https://github.com/CKBCID/ckb-common-intention-dispatcher)
+- **Lock Args Format**: `process_type_hash[32] || molecule(CidEntry { version, user_lock, payload })`
+- **Timeout**: 10800 blocks
+- **Max Refund Fee**: 1,000,000 shannons (0.01 CKB)
+
+## Development
+
+```bash
+pnpm install
+pnpm build
+pnpm test
+```
+
+## License
+
+MIT

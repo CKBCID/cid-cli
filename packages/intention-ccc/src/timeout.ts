@@ -1,0 +1,169 @@
+import { ccc } from "@ckb-ccc/core";
+import type {
+  CidConfig,
+  IntentionCell,
+  TimeoutReclaimResult,
+} from "./types.js";
+import { TIMEOUT_BLOCKS, fromCkbScript, isStandardXUdt, encodeXUdtAmount } from "./utils.js";
+
+/**
+ * Build and send a timeout reclaim (timeout_burn) transaction.
+ * This reclaims an Intention that has exceeded the timeout window.
+ *
+ * Protocol rules for timeout_burn:
+ * - User Lock must appear in inputs (user signature required)
+ * - No matching Process pair in the transaction
+ * - Judge height - pack height >= TIMEOUT_BLOCKS (10800)
+ * - Exact capacity and token refund to User Lock
+ *
+ * @param signer - CCC Signer instance (must control the User Lock)
+ * @param config - CID lock configuration
+ * @param intentionCell - The Intention cell to reclaim
+ * @param feeRate - Optional fee rate in shannons per KB
+ * @returns Transaction hash
+ *
+ * @example
+ * ```typescript
+ * const result = await reclaimTimeout(signer, config, intentionCell);
+ * console.log(`Timeout reclaim tx: ${result.txHash}`);
+ * ```
+ */
+export async function reclaimTimeout(
+  signer: ccc.Signer,
+  config: CidConfig,
+  intentionCell: IntentionCell,
+  feeRate?: bigint,
+): Promise<TimeoutReclaimResult> {
+  const client = signer.client;
+
+  // 1. Verify timeout has been reached
+  if (!intentionCell.outPoint.txHash) {
+    throw new Error("Intention cell has no outPoint");
+  }
+
+  const txWithStatus = await client.getTransaction(intentionCell.outPoint.txHash);
+  if (!txWithStatus || !txWithStatus.blockNumber) {
+    throw new Error("Intention transaction not confirmed");
+  }
+
+  const packHeight = txWithStatus.blockNumber;
+  const tipHeader = await client.getTipHeader();
+  const judgeHeight = tipHeader.number;
+
+  if (judgeHeight - packHeight < TIMEOUT_BLOCKS) {
+    throw new Error(
+      `Timeout not reached: judge=${judgeHeight}, pack=${packHeight}, need ${TIMEOUT_BLOCKS} blocks`,
+    );
+  }
+
+  // 2. Verify signer controls the User Lock
+  const signerLock = await signer.getRecommendedAddressObj();
+  const userLock = fromCkbScript(intentionCell.userLock);
+  if (signerLock.script.hash() !== userLock.hash()) {
+    throw new Error("Signer does not control the User Lock in this Intention");
+  }
+
+  // 3. Build timeout reclaim transaction
+  const tx = ccc.Transaction.from({
+    inputs: [
+      {
+        previousOutput: {
+          txHash: intentionCell.outPoint.txHash,
+          index: intentionCell.outPoint.index,
+        },
+      },
+    ],
+    outputs: [
+      {
+        lock: userLock,
+        type: intentionCell.xUdt ? intentionCell.xUdt.typeScript : undefined,
+        capacity: intentionCell.capacity, // Exact refund
+      },
+    ],
+    outputsData: [
+      intentionCell.xUdt
+        ? ccc.hexFrom(encodeXUdtAmount(intentionCell.xUdt.amount))
+        : "0x",
+    ],
+  });
+
+  // 4. Add CID code cell dep
+  tx.cellDeps.push(
+    ccc.CellDep.from({
+      outPoint: {
+        txHash: config.cidLockDep.outPoint.txHash,
+        index: config.cidLockDep.outPoint.index,
+      },
+      depType: config.cidLockDep.depType,
+    }),
+  );
+
+  // 5. Add header dep for timeout verification (judge height)
+  const headerDep = await client.getHeaderByNumber(judgeHeight);
+  if (headerDep) {
+    tx.headerDeps.push(headerDep.hash);
+  }
+
+  // 6. Add xUDT dep if present
+  if (intentionCell.xUdt && isStandardXUdt(intentionCell.xUdt.typeScript)) {
+    // Add xUDT code cell dep (need to get from known scripts)
+    try {
+      const xudtDep = await client.getKnownScript(ccc.KnownScript.XUdt);
+      if (xudtDep) {
+        await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+      }
+    } catch {
+      // XUdt script not available, skip
+    }
+  }
+
+  // 7. Add fee inputs from signer (User Lock)
+  // The refund output has exact capacity, so fee must come from additional inputs
+  await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.Secp256k1Blake160);
+  await tx.completeInputsByCapacity(signer);
+  await tx.completeFeeBy(signer, feeRate);
+
+  // 8. Sign and send
+  const txHash = await signer.sendTransaction(tx);
+
+  return {
+    txHash,
+  };
+}
+
+/**
+ * Estimate the fee needed for a timeout reclaim transaction.
+ * Does not send a transaction; useful for balance checks.
+ *
+ * @param client - CCC Client instance
+ * @param intentionCell - The Intention cell to reclaim
+ * @param feeRate - Optional fee rate (default: network minimum)
+ * @returns Estimated fee in shannons
+ */
+export async function estimateTimeoutReclaimFee(
+  client: ccc.Client,
+  intentionCell: IntentionCell,
+  feeRate?: bigint,
+): Promise<bigint> {
+  // Rough estimate: 1 Intention input + 1 refund output + 1-2 fee inputs + 0-1 change
+  // Typical tx size: ~400-600 bytes
+  const rate = feeRate ?? 1000n;
+  const estimatedSize = 500n; // bytes
+  return (estimatedSize * rate) / 1000n;
+}
+
+/**
+ * Check if a signer can reclaim a specific Intention (controls the User Lock).
+ *
+ * @param signer - CCC Signer instance
+ * @param intentionCell - The Intention cell to check
+ * @returns True if the signer can reclaim this Intention
+ */
+export async function canReclaimTimeout(
+  signer: ccc.Signer,
+  intentionCell: IntentionCell,
+): Promise<boolean> {
+  const signerLock = await signer.getRecommendedAddressObj();
+  const userLock = fromCkbScript(intentionCell.userLock);
+  return signerLock.script.hash() === userLock.hash();
+}

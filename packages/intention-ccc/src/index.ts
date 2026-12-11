@@ -1,0 +1,61 @@
+/**
+ * @ckb-cid/intention-ccc
+ *
+ * CCC-based SDK for CID Intention sending and receiving.
+ * Independently usable in browser and Node.js environments.
+ *
+ * @packageDocumentation
+ */
+
+// Export types
+export type {
+  CidLockConfig,
+  CidLockDepConfig,
+  XUdtAsset,
+  CidConfig,
+  IntentionStatus,
+  SettlementHop,
+  IntentionCell,
+  SendIntentionResult,
+  TimeoutReclaimResult,
+} from "./types.js";
+
+// Export utilities and constants
+export {
+  DEFAULT_TESTNET_CID_LOCK,
+  toCccHex,
+  toCkbScript,
+  fromCkbScript,
+  occupiedCapacity,
+  XUDT_CODE_HASH,
+  isStandardXUdt,
+  decodeXUdtAmount,
+  encodeXUdtAmount,
+  TIMEOUT_BLOCKS,
+  MAX_REFUND_FEE,
+} from "./utils.js";
+
+// Export send functions
+export {
+  sendIntention,
+  estimateIntentionCost,
+} from "./send.js";
+
+// Export query functions
+export {
+  findIntentionsByProcess,
+  findIntentionsByUser,
+  getIntention,
+  isTimeoutReached,
+} from "./query.js";
+
+// Export timeout functions
+export {
+  reclaimTimeout,
+  estimateTimeoutReclaimFee,
+  canReclaimTimeout,
+} from "./timeout.js";
+
+// Re-export commonly used CCC types for convenience
+export type { Signer, Client, Script, Cell } from "@ckb-ccc/core";
+export { ccc } from "@ckb-ccc/core";

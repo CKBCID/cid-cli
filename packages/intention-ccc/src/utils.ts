@@ -1,0 +1,118 @@
+import { ccc } from "@ckb-ccc/core";
+import { hexToBytes } from "@ckb-cid/intention";
+import type { CidLockConfig } from "./types.js";
+
+/**
+ * Default testnet CID lock configuration (Type ID reference).
+ * code_hash = 0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326
+ */
+export const DEFAULT_TESTNET_CID_LOCK: CidLockConfig = {
+  codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326",
+  hashType: "type",
+};
+
+/**
+ * Convert hex string to CCC Hex type.
+ */
+export function toCccHex(hex: string): ccc.Hex {
+  return ccc.hexFrom(hex.startsWith("0x") ? hex : `0x${hex}`);
+}
+
+/**
+ * Convert CCC Script to intention package CkbScript.
+ */
+export function toCkbScript(script: ccc.ScriptLike): {
+  codeHash: Uint8Array;
+  hashType: 0 | 1 | 2;
+  args: Uint8Array;
+} {
+  const s = ccc.Script.from(script);
+  const hashType: 0 | 1 | 2 = s.hashType === "type" ? 1 : s.hashType === "data" ? 0 : 2;
+  return {
+    codeHash: hexToBytes(s.codeHash),
+    hashType,
+    args: ccc.bytesFrom(s.args),
+  };
+}
+
+/**
+ * Convert intention package CkbScript to CCC Script.
+ */
+export function fromCkbScript(script: {
+  codeHash: Uint8Array | string;
+  hashType: number;
+  args: Uint8Array | string;
+}): ccc.Script {
+  const codeHash =
+    typeof script.codeHash === "string" ? script.codeHash : ccc.hexFrom(script.codeHash);
+  const args = typeof script.args === "string" ? script.args : ccc.hexFrom(script.args);
+  const hashType = script.hashType === 0 ? "data" : script.hashType === 1 ? "type" : "data1";
+  return ccc.Script.from({
+    codeHash,
+    hashType,
+    args,
+  });
+}
+
+/**
+ * Calculate occupied capacity for a cell.
+ */
+export function occupiedCapacity(
+  lock: ccc.ScriptLike,
+  type: ccc.ScriptLike | undefined,
+  dataBytes: number,
+): bigint {
+  const lockScript = ccc.Script.from(lock);
+  const typeScript = type ? ccc.Script.from(type) : undefined;
+  // CKB cell capacity formula: 8 (capacity) + lock size + type size + data size
+  // Script size: 1 (hash_type) + 32 (code_hash) + 4 (args length) + args.length
+  const lockSize = 1 + 32 + 4 + ccc.bytesFrom(lockScript.args).length;
+  const typeSize = typeScript ? 1 + 32 + 4 + ccc.bytesFrom(typeScript.args).length : 0;
+  return BigInt(8 + lockSize + typeSize + dataBytes);
+}
+
+/**
+ * Standard xUDT code hash (data1).
+ */
+export const XUDT_CODE_HASH = "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95";
+
+/**
+ * Check if a type script is standard xUDT.
+ */
+export function isStandardXUdt(typeScript: ccc.ScriptLike): boolean {
+  const script = ccc.Script.from(typeScript);
+  return script.codeHash === XUDT_CODE_HASH && script.hashType === "data1";
+}
+
+/**
+ * Decode xUDT amount from cell data (16-byte little-endian u128).
+ */
+export function decodeXUdtAmount(data: Uint8Array): bigint {
+  if (data.length < 16) {
+    throw new Error(`xUDT data too short: ${data.length} bytes`);
+  }
+  let amount = 0n;
+  for (let i = 0; i < 16; i++) {
+    amount |= BigInt(data[i]) << BigInt(i * 8);
+  }
+  return amount;
+}
+
+/**
+ * Encode xUDT amount to 16-byte little-endian u128.
+ */
+export function encodeXUdtAmount(amount: bigint): Uint8Array {
+  const data = new Uint8Array(16);
+  let remaining = amount;
+  for (let i = 0; i < 16; i++) {
+    data[i] = Number(remaining & 0xffn);
+    remaining >>= 8n;
+  }
+  return data;
+}
+
+/**
+ * Protocol constants.
+ */
+export const TIMEOUT_BLOCKS = 10800n;
+export const MAX_REFUND_FEE = 1_000_000n; // 0.01 CKB in shannons

@@ -84,7 +84,7 @@ export async function findIntentionsByProcess(
  * @param client - CCC Client instance
  * @param config - CID lock configuration
  * @param userLock - User lock script to match (refund destination)
- * @param limit - Maximum number of cells to scan (default: 1000)
+ * @param limit - Maximum number of matching results to return (default: 1000)
  * @returns Array of decoded Intention cells belonging to the user
  */
 export async function findIntentionsByUser(

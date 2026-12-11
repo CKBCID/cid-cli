@@ -1,7 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { ccc } from "@ckb-ccc/core";
-import { classifySettlementHop, findIntentionsByProcess } from "../src/query.js";
+import { classifySettlementHop, findIntentionsByProcess, findIntentionsByUser } from "../src/query.js";
 import type { CidConfig } from "../src/types.js";
+
+// Helper to create valid CID lock args using @ckb-cid/intention encoder
+async function createValidCidArgs(
+  processTypeHash: string,
+  userLockArgs: string,
+  payloadData: Uint8Array,
+): Promise<Uint8Array> {
+  const { encodeCidArgs } = await import("@ckb-cid/intention");
+  return encodeCidArgs({
+    processTypeHash: new Uint8Array(ccc.bytesFrom(processTypeHash)),
+    entry: {
+      version: 0,
+      userLock: {
+        codeHash: new Uint8Array(ccc.bytesFrom("0x" + "11".repeat(32))),
+        hashType: 1,
+        args: new Uint8Array(ccc.bytesFrom(userLockArgs)),
+      },
+      payload: { data: payloadData }, // Payload is { data: Uint8Array }
+    },
+  });
+}
 
 const mockConfig: CidConfig = {
   cidLock: {
@@ -334,14 +355,46 @@ describe("Classification edge cases", () => {
   });
 
   describe("Issue 3: Decode failures in queries", () => {
-    it("does not throw on malformed cells in findIntentionsByProcess", async () => {
+    it("findIntentionsByProcess skips malformed cells and returns valid ones", async () => {
       const processTypeHash = "0x" + "42".repeat(32);
+
+      // Create valid CID lock args
+      const validArgs1 = await createValidCidArgs(
+        processTypeHash,
+        "0xaa",
+        new Uint8Array([0x01, 0x02, 0x03]),
+      );
+      const validArgs2 = await createValidCidArgs(
+        processTypeHash,
+        "0xbb",
+        new Uint8Array([0x04, 0x05, 0x06]),
+      );
+      const validArgs3 = await createValidCidArgs(
+        processTypeHash,
+        "0xcc",
+        new Uint8Array([0x07, 0x08, 0x09]),
+      );
 
       let cellsScanned = 0;
       const mockClient = {
         addressPrefix: "ckt",
         async *findCells() {
-          // Malformed cell 1 (too short - missing CID entry)
+          // Valid cell 1
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs1),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "11".repeat(32), index: 0n },
+          };
+
+          // Malformed cell (too short)
           cellsScanned++;
           yield {
             cellOutput: {
@@ -353,10 +406,25 @@ describe("Classification edge cases", () => {
               }),
             },
             data: "0x",
-            outPoint: { txHash: "0x" + "11".repeat(32), index: 0n },
+            outPoint: { txHash: "0x" + "22".repeat(32), index: 0n },
           };
 
-          // Malformed cell 2 (invalid molecule encoding)
+          // Valid cell 2
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs2),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "33".repeat(32), index: 0n },
+          };
+
+          // Malformed cell (invalid molecule)
           cellsScanned++;
           yield {
             cellOutput: {
@@ -368,7 +436,22 @@ describe("Classification edge cases", () => {
               }),
             },
             data: "0x",
-            outPoint: { txHash: "0x" + "22".repeat(32), index: 0n },
+            outPoint: { txHash: "0x" + "44".repeat(32), index: 0n },
+          };
+
+          // Valid cell 3
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs3),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "55".repeat(32), index: 0n },
           };
         },
         async getTransaction() {
@@ -376,7 +459,6 @@ describe("Classification edge cases", () => {
         },
       } as unknown as ccc.Client;
 
-      // Key assertion: this should NOT throw even with malformed cells
       const results = await findIntentionsByProcess(
         mockClient,
         mockConfig,
@@ -384,10 +466,295 @@ describe("Classification edge cases", () => {
         10,
       );
 
-      // Should have scanned cells but returned none (all malformed)
-      expect(cellsScanned).toBe(2);
-      expect(Array.isArray(results)).toBe(true);
-      expect(results.length).toBe(0); // All cells were malformed
+      // Should have scanned 5 cells (3 valid, 2 malformed)
+      expect(cellsScanned).toBe(5);
+
+      // Should return 3 valid cells, skipping 2 malformed
+      expect(results.length).toBe(3);
+      expect(results[0].processTypeHash).toBe(processTypeHash);
+      expect(results[0].payload).toEqual(new Uint8Array([0x01, 0x02, 0x03]));
+      expect(results[1].payload).toEqual(new Uint8Array([0x04, 0x05, 0x06]));
+      expect(results[2].payload).toEqual(new Uint8Array([0x07, 0x08, 0x09]));
+    });
+
+    it("findIntentionsByUser skips malformed cells and returns valid ones", async () => {
+      const processTypeHash = "0x" + "42".repeat(32);
+      const userLock = ccc.Script.from({
+        codeHash: "0x" + "11".repeat(32),
+        hashType: "type",
+        args: "0xaa",
+      });
+
+      // Create valid CID lock args for different processes
+      const validArgs1 = await createValidCidArgs(
+        processTypeHash,
+        "0xaa",
+        new Uint8Array([0x01, 0x02]),
+      );
+      const validArgs2 = await createValidCidArgs(
+        "0x" + "99".repeat(32), // Different process
+        "0xaa",
+        new Uint8Array([0x03, 0x04]),
+      );
+
+      let cellsScanned = 0;
+      const mockClient = {
+        addressPrefix: "ckt",
+        async *findCells() {
+          // Valid cell 1
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs1),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "11".repeat(32), index: 0n },
+          };
+
+          // Malformed cell
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: "0x" + "11".repeat(32) + "ff", // Malformed
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "22".repeat(32), index: 0n },
+          };
+
+          // Valid cell 2
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs2),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "33".repeat(32), index: 0n },
+          };
+        },
+        async getTransaction() {
+          return { blockNumber: 1000n };
+        },
+      } as unknown as ccc.Client;
+
+      const results = await findIntentionsByUser(
+        mockClient,
+        mockConfig,
+        userLock,
+        10,
+      );
+
+      // Should have scanned 3 cells (2 valid, 1 malformed)
+      expect(cellsScanned).toBe(3);
+
+      // Should return 2 valid cells, skipping malformed
+      expect(results.length).toBe(2);
+      expect(results[0].processTypeHash).toBe(processTypeHash);
+      expect(results[0].payload).toEqual(new Uint8Array([0x01, 0x02]));
+      expect(results[1].processTypeHash).toBe("0x" + "99".repeat(32));
+      expect(results[1].payload).toEqual(new Uint8Array([0x03, 0x04]));
+    });
+
+    it("findIntentionsByProcess limit bounds results with malformed cells interleaved", async () => {
+      const processTypeHash = "0x" + "42".repeat(32);
+
+      // Create 4 valid CID lock args
+      const validArgs = await Promise.all([
+        createValidCidArgs(processTypeHash, "0x01", new Uint8Array([0x01])),
+        createValidCidArgs(processTypeHash, "0x02", new Uint8Array([0x02])),
+        createValidCidArgs(processTypeHash, "0x03", new Uint8Array([0x03])),
+        createValidCidArgs(processTypeHash, "0x04", new Uint8Array([0x04])),
+      ]);
+
+      let cellsScanned = 0;
+      const mockClient = {
+        addressPrefix: "ckt",
+        async *findCells() {
+          // Pattern: valid, malformed, valid, malformed, valid, malformed, valid
+          for (let i = 0; i < 4; i++) {
+            // Valid cell
+            cellsScanned++;
+            yield {
+              cellOutput: {
+                capacity: "0x3b9aca00",
+                lock: ccc.Script.from({
+                  codeHash: mockConfig.cidLock.codeHash,
+                  hashType: mockConfig.cidLock.hashType,
+                  args: ccc.hexFrom(validArgs[i]),
+                }),
+              },
+              data: "0x",
+              outPoint: { txHash: "0x" + (i * 2).toString(16).padStart(2, "0").repeat(32), index: 0n },
+            };
+
+            // Malformed cell
+            if (i < 3) {
+              cellsScanned++;
+              yield {
+                cellOutput: {
+                  capacity: "0x3b9aca00",
+                  lock: ccc.Script.from({
+                    codeHash: mockConfig.cidLock.codeHash,
+                    hashType: mockConfig.cidLock.hashType,
+                    args: processTypeHash + "ff", // Malformed
+                  }),
+                },
+                data: "0x",
+                outPoint: { txHash: "0x" + (i * 2 + 1).toString(16).padStart(2, "0").repeat(32), index: 0n },
+              };
+            }
+          }
+        },
+        async getTransaction() {
+          return { blockNumber: 1000n };
+        },
+      } as unknown as ccc.Client;
+
+      // Request limit of 2 valid results
+      const results = await findIntentionsByProcess(
+        mockClient,
+        mockConfig,
+        processTypeHash,
+        2,
+      );
+
+      // Should stop after getting 2 valid results
+      // Pattern: valid1, malformed, valid2, [stop]
+      // So scanned = 3 cells (2 valid + 1 malformed)
+      expect(cellsScanned).toBe(3);
+      expect(results.length).toBe(2);
+      expect(results[0].payload).toEqual(new Uint8Array([0x01]));
+      expect(results[1].payload).toEqual(new Uint8Array([0x02]));
+    });
+
+    it("findIntentionsByUser limit bounds results with malformed cells interleaved", async () => {
+      const userLock = ccc.Script.from({
+        codeHash: "0x" + "11".repeat(32),
+        hashType: "type",
+        args: "0xaa",
+      });
+
+      // Create 3 valid CID lock args
+      const validArgs = await Promise.all([
+        createValidCidArgs("0x" + "11".repeat(32), "0xaa", new Uint8Array([0x11])),
+        createValidCidArgs("0x" + "22".repeat(32), "0xaa", new Uint8Array([0x22])),
+        createValidCidArgs("0x" + "33".repeat(32), "0xaa", new Uint8Array([0x33])),
+      ]);
+
+      let cellsScanned = 0;
+      const mockClient = {
+        addressPrefix: "ckt",
+        async *findCells() {
+          // Pattern: malformed, valid, valid, malformed, valid
+          // Malformed
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: "0x" + "ff".repeat(33), // Malformed
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "00".repeat(32), index: 0n },
+          };
+
+          // Valid 1
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs[0]),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "11".repeat(32), index: 0n },
+          };
+
+          // Valid 2
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs[1]),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "22".repeat(32), index: 0n },
+          };
+
+          // Malformed
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: "0x" + "ff".repeat(33), // Malformed
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "33".repeat(32), index: 0n },
+          };
+
+          // Valid 3
+          cellsScanned++;
+          yield {
+            cellOutput: {
+              capacity: "0x3b9aca00",
+              lock: ccc.Script.from({
+                codeHash: mockConfig.cidLock.codeHash,
+                hashType: mockConfig.cidLock.hashType,
+                args: ccc.hexFrom(validArgs[2]),
+              }),
+            },
+            data: "0x",
+            outPoint: { txHash: "0x" + "44".repeat(32), index: 0n },
+          };
+        },
+        async getTransaction() {
+          return { blockNumber: 1000n };
+        },
+      } as unknown as ccc.Client;
+
+      // Request limit of 2 valid results
+      const results = await findIntentionsByUser(
+        mockClient,
+        mockConfig,
+        userLock,
+        2,
+      );
+
+      // Should stop after getting 2 valid results
+      // Pattern: malformed, valid1, valid2, [stop]
+      // So scanned = 3 cells (1 malformed + 2 valid)
+      expect(cellsScanned).toBe(3);
+      expect(results.length).toBe(2);
+      expect(results[0].payload).toEqual(new Uint8Array([0x11]));
+      expect(results[1].payload).toEqual(new Uint8Array([0x22]));
     });
   });
 });

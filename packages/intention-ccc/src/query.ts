@@ -193,19 +193,27 @@ export async function getIntention(
       
       // getCellLive miss for committed tx could mean spent OR indexer lag
       // Verify by finding the spending transaction
-      const spendingInfo = await findSpendingTransaction(
-        client,
-        ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
-        cell.cellOutput.lock,
-      );
-      
-      if (spendingInfo) {
-        // Found spending tx -> definitely spent
-        return decodeIntentionCell(client, cell, "spent");
-      } else {
-        // No spending tx found - could be indexer lag or other issue
-        // Return "pending" to indicate uncertain state rather than falsely claiming spent
-        return decodeIntentionCell(client, cell, "pending");
+      try {
+        const spendingInfo = await findSpendingTransaction(
+          client,
+          ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
+          cell.cellOutput.lock,
+        );
+        
+        if (spendingInfo) {
+          // Found spending tx -> definitely spent
+          // Pass spendingInfo to avoid double lookup in decodeIntentionCell
+          return decodeIntentionCell(client, cell, "spent", spendingInfo);
+        } else {
+          // No spending tx found (empty result, not an error)
+          // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
+          // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
+          return decodeIntentionCell(client, cell, "unknown");
+        }
+      } catch (error) {
+        // Indexer/RPC lookup error (network failure, etc.)
+        // Return "unknown" but this represents a lookup error, not just lag
+        return decodeIntentionCell(client, cell, "unknown");
       }
     }
 
@@ -218,11 +226,17 @@ export async function getIntention(
 
 /**
  * Decode an Intention cell from a CCC Cell.
+ * 
+ * @param client - CCC client
+ * @param cell - The Intention cell
+ * @param knownStatus - Known status (live/pending/spent/unknown)
+ * @param spendingInfo - Already-fetched spending transaction info (avoids double lookup)
  */
 async function decodeIntentionCell(
   client: ccc.Client,
   cell: ccc.Cell,
   knownStatus?: IntentionStatus,
+  spendingInfo?: { txHash: string; tx: ccc.Transaction } | null,
 ): Promise<IntentionCell> {
   const lockArgs = ccc.bytesFrom(cell.cellOutput.lock.args);
   const decoded = decodeCidArgs(lockArgs);
@@ -249,13 +263,17 @@ async function decodeIntentionCell(
 
   const outPoint = cell.outPoint;
   if (outPoint && status === "spent") {
-    // Find the spending transaction
-    const spendingInfo = await findSpendingTransaction(client, outPoint, cell.cellOutput.lock);
-    if (spendingInfo) {
-      spentTxHash = spendingInfo.txHash;
+    // Use provided spendingInfo if available, otherwise look it up
+    // (spendingInfo should always be provided when status is "spent" to avoid double lookup)
+    const spending = spendingInfo !== undefined
+      ? spendingInfo
+      : await findSpendingTransaction(client, outPoint, cell.cellOutput.lock);
+    
+    if (spending) {
+      spentTxHash = spending.txHash;
       settlementHop = await classifySettlementHop(
         client,
-        spendingInfo.tx,
+        spending.tx,
         decoded.entry.userLock,
         decoded.processTypeHash,
       );
@@ -286,47 +304,47 @@ async function decodeIntentionCell(
 
 /**
  * Find the transaction that spent a given outpoint using CCC indexer.
+ * 
+ * @returns The spending transaction if found, null if not found (empty result)
+ * @throws Error if indexer/RPC lookup fails (network errors, etc.)
  */
 export async function findSpendingTransaction(
   client: ccc.Client,
   outPoint: ccc.OutPoint,
   intentionLock: ccc.Script,
 ): Promise<{ txHash: string; tx: ccc.Transaction } | null> {
-  try {
-    // Use CCC's findTransactions to search for txs that have this cell as input
-    // Search for transactions with the Intention lock in inputs
-    const iterator = client.findTransactions(
-      {
-        script: intentionLock,
-        scriptType: "lock",
-        scriptSearchMode: "exact",
-        filter: {
-          blockRange: ["0x0", "0xffffffffffffffff"],
-        },
+  // Use CCC's findTransactions to search for txs that have this cell as input
+  // Search for transactions with the Intention lock in inputs
+  const iterator = client.findTransactions(
+    {
+      script: intentionLock,
+      scriptType: "lock",
+      scriptSearchMode: "exact",
+      filter: {
+        blockRange: ["0x0", "0xffffffffffffffff"],
       },
-      "asc",
-    );
+    },
+    "asc",
+  );
 
-    // Check each transaction to see if it spends our specific outpoint
-    for await (const txInfo of iterator) {
-      const txWithStatus = await client.getTransaction(txInfo.txHash);
-      if (txWithStatus) {
-        const tx = txWithStatus.transaction;
-        for (const input of tx.inputs) {
-          if (
-            input.previousOutput?.txHash === outPoint.txHash &&
-            Number(input.previousOutput?.index) === Number(outPoint.index)
-          ) {
-            return { txHash: txInfo.txHash, tx };
-          }
+  // Check each transaction to see if it spends our specific outpoint
+  for await (const txInfo of iterator) {
+    const txWithStatus = await client.getTransaction(txInfo.txHash);
+    if (txWithStatus) {
+      const tx = txWithStatus.transaction;
+      for (const input of tx.inputs) {
+        if (
+          input.previousOutput?.txHash === outPoint.txHash &&
+          Number(input.previousOutput?.index) === Number(outPoint.index)
+        ) {
+          return { txHash: txInfo.txHash, tx };
         }
       }
     }
-
-    return null;
-  } catch {
-    return null;
   }
+
+  // Not found (empty result) - this is not an error
+  return null;
 }
 
 /**

@@ -191,7 +191,7 @@ describe("getIntention status detection", () => {
     expect(result!.payload).toEqual(payload);
   });
 
-  it("returns pending when committed but no spending transaction found (indexer lag)", async () => {
+  it("returns unknown when committed but no spending transaction found (indexer lag)", async () => {
     const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
     
     const processTypeHash = new Uint8Array(32).fill(0x42);
@@ -255,8 +255,74 @@ describe("getIntention status detection", () => {
     const result = await getIntention(mockClient, txHash, 0);
     
     expect(result).not.toBeNull();
-    // Returns "pending" when no spending tx found (could be indexer lag)
-    expect(result!.status).toBe("pending");
+    // Returns "unknown" when no spending tx found (could be indexer lag)
+    expect(result!.status).toBe("unknown");
+    expect(result!.payload).toEqual(payload);
+  });
+
+  it("returns unknown when indexer lookup fails", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([13, 14, 15]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "dd".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not live
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed", // Transaction is committed
+            transaction: mockTx,
+          };
+        }
+        return null;
+      },
+      async *findTransactions() {
+        // Simulate indexer error
+        throw new Error("Indexer connection failed");
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, txHash, 0);
+    
+    expect(result).not.toBeNull();
+    // Returns "unknown" when indexer lookup fails (not "spent" or "pending")
+    expect(result!.status).toBe("unknown");
     expect(result!.payload).toEqual(payload);
   });
 

@@ -45,6 +45,29 @@ const config: CidConfig = {
 
 For mainnet or custom deployments, provide your own `cidLock` configuration with the correct Type ID code hash.
 
+## Intention Status Semantics
+
+The `getIntention` function returns an `IntentionCell` with a `status` field that indicates the Intention's lifecycle state:
+
+| Status | Meaning | Conditions |
+|--------|---------|------------|
+| **`"live"`** | Intention is live and unspent | `getCellLive` returns the cell |
+| **`"pending"`** | Transaction is in mempool or not yet committed | Transaction status is `"sent"`, `"pending"`, or `"proposed"` |
+| **`"spent"`** | Intention has been spent (settled or reclaimed) | Transaction is committed, cell not live, **and** spending transaction found via indexer |
+| **`"unknown"`** | Spend status is uncertain | Transaction is committed, cell not live, **but** no spending transaction found (indexer lag, lookup error, or indexer unavailable) |
+| **`null`** | Intention not found | Transaction doesn't exist, invalid output index, or transaction rejected |
+
+**Key distinctions**:
+- **`"pending"` vs `"unknown"`**: `"pending"` means the creating transaction is still in mempool (not yet committed). `"unknown"` means the transaction is committed but we cannot determine if the cell is spent (indexer lag or lookup failure).
+- **`"spent"` requires proof**: An Intention is only marked `"spent"` when the spending transaction is **actually found** via the indexer. This prevents falsely marking live cells as spent due to indexer lag.
+- **`"unknown"` for safety**: When a committed cell is not live but no spending transaction can be found, the status is `"unknown"` rather than incorrectly claiming `"spent"` or `"pending"`.
+
+**Settlement hop classification** (when `status === "spent"`):
+- `"digest_ok"`: Process pair found (normal settlement)
+- `"digest_incompatible"`: No Process pair, refund to User Lock, User Lock not in inputs (refund by Process)
+- `"timeout_burn"`: User Lock in inputs, no Process pair, refund to User Lock (timeout reclaim)
+- `"unknown"`: Cannot classify (input cell resolution failed or indexer unavailable)
+
 ## Usage
 
 ### 1. Send a CKB Intention
@@ -160,7 +183,12 @@ if (intention.status === "spent") {
 }
 
 if (intention.status === "pending") {
-  console.log("Intention transaction is still pending");
+  console.log("Intention transaction is still pending (sent/pending/proposed)");
+  return;
+}
+
+if (intention.status === "unknown") {
+  console.log("Intention spend status unknown (indexer lag or lookup error)");
   return;
 }
 

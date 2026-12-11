@@ -55,9 +55,10 @@ export function fromCkbScript(script: {
 }
 
 /**
- * Calculate occupied capacity for a cell using CCC's occupiedSize.
- * CKB cell capacity formula: 8 (capacity field) + lock.occupiedSize + (type?.occupiedSize ?? 0) + data.length
+ * Calculate occupied capacity for a cell in shannons using CCC's occupiedSize.
+ * CKB cell occupied bytes: 8 (capacity field) + lock.occupiedSize + (type?.occupiedSize ?? 0) + data.length
  * Script.occupiedSize = 33 + args.length (not 1+32+4+args as that counts the length field twice)
+ * Returns shannons (bytes * 10^8), matching CCC's fixedPointFrom conversion.
  */
 export function occupiedCapacity(
   lock: ccc.ScriptLike,
@@ -71,7 +72,10 @@ export function occupiedCapacity(
   const lockSize = lockScript.occupiedSize;
   const typeSize = typeScript ? typeScript.occupiedSize : 0;
   
-  return BigInt(8 + lockSize + typeSize + dataBytes);
+  const occupiedBytes = 8 + lockSize + typeSize + dataBytes;
+  
+  // Convert bytes to shannons (1 byte = 10^8 shannons = 1 CKB)
+  return ccc.fixedPointFrom(occupiedBytes);
 }
 
 /**

@@ -240,7 +240,7 @@ async function decodeIntentionCell(
 /**
  * Find the transaction that spent a given outpoint using CCC indexer.
  */
-async function findSpendingTransaction(
+export async function findSpendingTransaction(
   client: ccc.Client,
   outPoint: ccc.OutPoint,
   intentionLock: ccc.Script,
@@ -289,7 +289,7 @@ async function findSpendingTransaction(
  * - digest_incompatible: No Process pair, refund to User Lock, User Lock absent from inputs
  * - timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
  */
-async function classifySettlementHop(
+export async function classifySettlementHop(
   client: ccc.Client,
   tx: ccc.Transaction,
   userLock: { codeHash: Uint8Array | string; hashType: number; args: Uint8Array | string },
@@ -312,10 +312,10 @@ async function classifySettlementHop(
           userLockInInputs = true;
         }
         
-        // Check if input has Process Type ID
+        // Check if input has Process Type ID (Type ID script with args = processTypeHash)
         if (cell.cellOutput.type) {
-          const typeHash = cell.cellOutput.type.hash();
-          if (typeHash === processTypeHashHex) {
+          const typeArgs = cell.cellOutput.type.args;
+          if (typeArgs === processTypeHashHex) {
             processInInputs = true;
           }
         }
@@ -336,8 +336,8 @@ async function classifySettlementHop(
     }
     
     if (output.type) {
-      const typeHash = output.type.hash();
-      if (typeHash === processTypeHashHex) {
+      const typeArgs = output.type.args;
+      if (typeArgs === processTypeHashHex) {
         processInOutputs = true;
       }
     }

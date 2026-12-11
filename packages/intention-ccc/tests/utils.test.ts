@@ -67,7 +67,7 @@ describe("@ckb-cid/intention-ccc utils", () => {
   });
 
   describe("occupiedCapacity", () => {
-    it("calculates capacity for empty-data cell using CCC occupiedSize", () => {
+    it("returns shannons, not bytes - empty-data cell", () => {
       const lock = ccc.Script.from({
         codeHash: "0x" + "11".repeat(32),
         hashType: "type",
@@ -75,11 +75,16 @@ describe("@ckb-cid/intention-ccc utils", () => {
       });
 
       const capacity = occupiedCapacity(lock, undefined, 0);
-      // 8 (capacity field) + lock.occupiedSize (33 + 2) = 8 + 35 = 43
-      expect(capacity).toBe(43n);
+      // 8 (capacity field) + lock.occupiedSize (33 + 2) = 43 bytes
+      // 43 bytes * 10^8 = 4300000000 shannons = 43 CKB
+      expect(capacity).toBe(4300000000n);
+      
+      // Verify it matches CCC's own conversion
+      const occupiedBytes = 8 + 33 + 2;
+      expect(capacity).toBe(ccc.fixedPointFrom(occupiedBytes));
     });
 
-    it("calculates capacity for xUDT cell using CCC occupiedSize", () => {
+    it("returns shannons, not bytes - xUDT cell", () => {
       const lock = ccc.Script.from({
         codeHash: "0x" + "11".repeat(32),
         hashType: "type",
@@ -93,8 +98,31 @@ describe("@ckb-cid/intention-ccc utils", () => {
       });
 
       const capacity = occupiedCapacity(lock, typeScript, 16);
-      // 8 + lock.occupiedSize (33+0) + type.occupiedSize (33+4) + 16 = 8 + 33 + 37 + 16 = 94
-      expect(capacity).toBe(94n);
+      // 8 + lock.occupiedSize (33+0) + type.occupiedSize (33+4) + 16 = 94 bytes
+      // 94 bytes * 10^8 = 9400000000 shannons = 94 CKB
+      expect(capacity).toBe(9400000000n);
+      
+      // Verify it matches CCC's own conversion
+      const occupiedBytes = 8 + 33 + 37 + 16;
+      expect(capacity).toBe(ccc.fixedPointFrom(occupiedBytes));
+    });
+
+    it("realistic Intention cell capacity", () => {
+      // Typical Intention lock args: 32 bytes process type hash + ~50 bytes CID entry
+      const intentionLock = ccc.Script.from({
+        codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326",
+        hashType: "type",
+        args: "0x" + "42".repeat(32) + "00".repeat(50),
+      });
+
+      const payloadBytes = 100;
+      const capacity = occupiedCapacity(intentionLock, undefined, payloadBytes);
+      
+      // 8 + (33 + 82) + 100 = 223 bytes
+      // 223 * 10^8 = 22300000000 shannons = 223 CKB
+      expect(capacity).toBe(22300000000n);
+      expect(capacity).toBeGreaterThan(100_00000000n); // > 100 CKB
+      expect(capacity).toBeLessThan(300_00000000n); // < 300 CKB
     });
   });
 

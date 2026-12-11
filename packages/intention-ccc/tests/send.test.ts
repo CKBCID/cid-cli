@@ -87,8 +87,8 @@ describe("sendIntention validation", () => {
     vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue();
     vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue();
 
-    // Use a capacity that's definitely >= occupied (e.g., 100 CKB)
-    const capacity = 10_000_000_000n;
+    // Use realistic capacity: occupied is ~212 CKB, so use 250 CKB to be safe
+    const capacity = 250_00000000n;
 
     // Should not throw for xUDT with sufficient capacity
     await expect(
@@ -182,8 +182,8 @@ describe("estimateIntentionCost validation", () => {
       amount: 1000000n,
     };
 
-    // Use a capacity that's definitely >= occupied (e.g., 100 CKB)
-    const capacity = 10_000_000_000n;
+    // Use realistic capacity: occupied is ~228 CKB, so use 250 CKB to be safe
+    const capacity = 250_00000000n;
 
     // Should not throw for xUDT with sufficient capacity
     await expect(

@@ -11,6 +11,8 @@ CCC-based SDK for CID (Common Intention Dispatch) Intention sending and receivin
 - ✅ **TypeScript**: Full type definitions included
 - ✅ **Independent**: No CLI dependencies, importable by any project
 
+**Requirements**: Query functions (`findIntentionsByProcess`, `findIntentionsByUser`, `getIntention`) and settlement status detection require a CKB RPC node with indexer support (e.g., CKB-Indexer or Mercury). The settlement classification uses `client.findTransactions` to detect spending transactions. Nodes without an indexer will return `"unknown"` for settlement status.
+
 ## Installation
 
 ```bash
@@ -127,7 +129,7 @@ const myIntentions = await findIntentionsByUser(
   client,
   config,
   userLock.script,
-  1000, // Scan limit
+  1000, // Result count limit
 );
 
 console.log(`Found ${myIntentions.length} Intentions for user`);

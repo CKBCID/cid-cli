@@ -77,11 +77,14 @@ export function occupiedCapacity(
 export const XUDT_CODE_HASH = "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95";
 
 /**
- * Check if a type script is standard xUDT.
+ * Check if a type script is standard xUDT (official code hash with data1).
  */
 export function isStandardXUdt(typeScript: ccc.ScriptLike): boolean {
   const script = ccc.Script.from(typeScript);
-  return script.codeHash === XUDT_CODE_HASH && script.hashType === "data1";
+  return (
+    script.codeHash.toLowerCase() === XUDT_CODE_HASH.toLowerCase() &&
+    script.hashType === "data1"
+  );
 }
 
 /**

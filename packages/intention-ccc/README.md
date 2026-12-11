@@ -14,11 +14,11 @@ CCC-based SDK for CID (Common Intention Dispatch) Intention sending and receivin
 ## Installation
 
 ```bash
-npm install @ckb-cid/intention-ccc @ckb-ccc/core
+npm install @ckb-cid/intention-ccc @ckb-cid/intention @ckb-ccc/core
 # or
-pnpm add @ckb-cid/intention-ccc @ckb-ccc/core
+pnpm add @ckb-cid/intention-ccc @ckb-cid/intention @ckb-ccc/core
 # or
-yarn add @ckb-cid/intention-ccc @ckb-ccc/core
+yarn add @ckb-cid/intention-ccc @ckb-cid/intention @ckb-ccc/core
 ```
 
 ## Configuration
@@ -59,7 +59,7 @@ const signer = new ccc.SignerCkbPrivateKey(client, "0x..."); // or other signer
 const result = await sendIntention(
   signer,
   config,
-  "0x..." + "42".repeat(31), // Process Type ID (32 bytes hex)
+  "0x" + "42".repeat(32), // Process Type ID (32 bytes hex)
   new Uint8Array([1, 2, 3, 4]), // Opaque payload from Process plugin
   60_000_000_000n, // 600 CKB capacity in shannons
 );
@@ -100,7 +100,7 @@ import { findIntentionsByProcess } from "@ckb-cid/intention-ccc";
 const intentions = await findIntentionsByProcess(
   client,
   config,
-  "0x..." + "42".repeat(31), // Process Type ID
+  "0x" + "42".repeat(32), // Process Type ID (32 bytes)
   100, // Limit
 );
 

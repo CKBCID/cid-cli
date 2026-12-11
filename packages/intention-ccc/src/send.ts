@@ -7,9 +7,11 @@ import type {
 } from "./types.js";
 import {
   encodeXUdtAmount,
+  isStandardXUdt,
   occupiedCapacity,
   toCccHex,
   toCkbScript,
+  XUDT_CODE_HASH,
 } from "./utils.js";
 
 /**
@@ -63,7 +65,20 @@ export async function sendIntention(
     args: ccc.hexFrom(lockArgsBytes),
   });
 
-  // 2. Build Intention output
+  // 2. Validate xUDT if present
+  if (xUdt) {
+    if (xUdt.amount === 0n) {
+      throw new Error("xUDT Intention amount must be nonzero");
+    }
+    const xudtScript = ccc.Script.from(xUdt.typeScript);
+    if (!isStandardXUdt(xudtScript)) {
+      throw new Error(
+        `xUDT Intention must use official xUDT code hash ${XUDT_CODE_HASH} with hash_type data1`,
+      );
+    }
+  }
+
+  // 3. Build Intention output
   const intentionType = xUdt ? ccc.Script.from(xUdt.typeScript) : undefined;
   const intentionData = xUdt ? ccc.hexFrom(encodeXUdtAmount(xUdt.amount)) : "0x";
 
@@ -73,10 +88,19 @@ export async function sendIntention(
     xUdt ? 16 : 0,
   );
 
-  if (intentionCapacity <= minCapacity) {
-    throw new Error(
-      `intentionCapacity ${intentionCapacity} must be strictly greater than occupied ${minCapacity}`,
-    );
+  // CKB Intentions require capacity > occupied; xUDT may use exactly occupied
+  if (xUdt) {
+    if (intentionCapacity < minCapacity) {
+      throw new Error(
+        `intentionCapacity ${intentionCapacity} must be >= occupied ${minCapacity} for xUDT`,
+      );
+    }
+  } else {
+    if (intentionCapacity <= minCapacity) {
+      throw new Error(
+        `intentionCapacity ${intentionCapacity} must be strictly > occupied ${minCapacity} for CKB`,
+      );
+    }
   }
 
   const tx = ccc.Transaction.from({
@@ -90,7 +114,7 @@ export async function sendIntention(
     outputsData: [intentionData],
   });
 
-  // 3. Add CID code cell dep
+  // 4. Add CID code cell dep
   tx.cellDeps.push(
     ccc.CellDep.from({
       outPoint: {
@@ -101,16 +125,22 @@ export async function sendIntention(
     }),
   );
 
-  // 4. Complete the transaction (add inputs, change, witnesses)
+  // 5. Add xUDT cell dep if needed
   if (xUdt) {
-    // Collect xUDT inputs to cover the amount
-    await tx.completeInputsByUdt(signer, xUdt.typeScript, xUdt.amount);
+    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+  }
+
+  // 6. Complete the transaction (add inputs, change, witnesses)
+  if (xUdt) {
+    // Collect xUDT inputs - completeInputsByUdt treats the amount as a balance adjustment
+    // on top of outputs, so we need to pass 0 since the output already has the full amount
+    await tx.completeInputsByUdt(signer, xUdt.typeScript, 0n);
   }
   // Complete CKB capacity (will add more inputs if needed for capacity + fee)
   await tx.completeInputsByCapacity(signer);
   await tx.completeFeeBy(signer, feeRate);
 
-  // 5. Sign and send
+  // 7. Sign and send
   const txHash = await signer.sendTransaction(tx);
 
   return {
@@ -163,10 +193,19 @@ export async function estimateIntentionCost(
     xUdt ? 16 : 0,
   );
 
-  if (intentionCapacity <= minCapacity) {
-    throw new Error(
-      `intentionCapacity ${intentionCapacity} must be > occupied ${minCapacity}`,
-    );
+  // CKB Intentions require capacity > occupied; xUDT may use exactly occupied
+  if (xUdt) {
+    if (intentionCapacity < minCapacity) {
+      throw new Error(
+        `intentionCapacity ${intentionCapacity} must be >= occupied ${minCapacity} for xUDT`,
+      );
+    }
+  } else {
+    if (intentionCapacity <= minCapacity) {
+      throw new Error(
+        `intentionCapacity ${intentionCapacity} must be strictly > occupied ${minCapacity} for CKB`,
+      );
+    }
   }
 
   // Rough estimate: Intention + 2 inputs + 1 change + fee

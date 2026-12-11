@@ -98,11 +98,20 @@ export async function reclaimTimeout(
     }),
   );
 
-  // 5. Add header dep for timeout verification (judge height)
-  const headerDep = await client.getHeaderByNumber(judgeHeight);
-  if (headerDep) {
-    tx.headerDeps.push(headerDep.hash);
+  // 5. Add header deps for timeout verification
+  // Pack header: block that confirmed the Intention (load_header(0, Source::GroupInput))
+  const packHeaderDep = await client.getHeaderByNumber(packHeight);
+  if (!packHeaderDep) {
+    throw new Error(`Pack header not found for block ${packHeight}`);
   }
+  tx.headerDeps.push(packHeaderDep.hash);
+
+  // Judge header: newest header (max of header deps)
+  const judgeHeaderDep = await client.getHeaderByNumber(judgeHeight);
+  if (!judgeHeaderDep) {
+    throw new Error(`Judge header not found for block ${judgeHeight}`);
+  }
+  tx.headerDeps.push(judgeHeaderDep.hash);
 
   // 6. Add xUDT dep if present
   if (intentionCell.xUdt && isStandardXUdt(intentionCell.xUdt.typeScript)) {

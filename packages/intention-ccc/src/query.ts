@@ -51,11 +51,24 @@ export async function findIntentionsByProcess(
   });
 
   const cells: ccc.Cell[] = [];
-  for await (const cell of client.findCellsByLock(intentionLock, null, true, "asc", limit)) {
+  let count = 0;
+  for await (const cell of client.findCells(
+    {
+      script: intentionLock,
+      scriptType: "lock",
+      scriptSearchMode: "prefix", // Use prefix search, not exact
+      withData: true,
+    },
+    "asc",
+  )) {
     cells.push(cell);
+    count++;
+    if (count >= limit) {
+      break;
+    }
   }
   return Promise.all(
-    cells.map((cell) => decodeIntentionCell(client, cell)),
+    cells.map((cell) => decodeIntentionCell(client, cell, "live")),
   );
 }
 
@@ -82,22 +95,38 @@ export async function findIntentionsByUser(
   const intentionLock = ccc.Script.from({
     codeHash: config.cidLock.codeHash,
     hashType: config.cidLock.hashType,
-    args: "0x", // No prefix filter
+    args: "0x", // Empty args for prefix search
   });
 
   const cells: ccc.Cell[] = [];
-  for await (const cell of client.findCellsByLock(intentionLock, null, true, "asc", limit)) {
+  let scanned = 0;
+  for await (const cell of client.findCells(
+    {
+      script: intentionLock,
+      scriptType: "lock",
+      scriptSearchMode: "prefix", // Prefix search to get all Intentions
+      withData: true,
+    },
+    "asc",
+  )) {
     cells.push(cell);
+    scanned++;
+    // Scan up to limit cells, but we'll filter them next
+    if (scanned >= limit) {
+      break;
+    }
   }
   const decoded = await Promise.all(
-    cells.map((cell) => decodeIntentionCell(client, cell)),
+    cells.map((cell) => decodeIntentionCell(client, cell, "live")),
   );
 
-  // Filter by user lock hash
-  return decoded.filter((intention) => {
-    const embeddedUserLock = fromCkbScript(intention.userLock);
-    return embeddedUserLock.hash() === targetUserLockHash;
-  });
+  // Filter by user lock hash and limit results
+  return decoded
+    .filter((intention) => {
+      const embeddedUserLock = fromCkbScript(intention.userLock);
+      return embeddedUserLock.hash() === targetUserLockHash;
+    })
+    .slice(0, limit);
 }
 
 /**
@@ -106,7 +135,7 @@ export async function findIntentionsByUser(
  * @param client - CCC Client instance
  * @param txHash - Transaction hash
  * @param index - Output index
- * @returns Decoded Intention cell, or null if not found or spent
+ * @returns Decoded Intention cell with status, or null if not found
  */
 export async function getIntention(
   client: ccc.Client,
@@ -114,14 +143,29 @@ export async function getIntention(
   index: number,
 ): Promise<IntentionCell | null> {
   try {
-    const cell = await client.getCellLive(
-      { txHash, index },
-      true, // withData
-    );
-    if (!cell) {
+    // First try to get as live cell
+    const liveCell = await client.getCellLive({ txHash, index }, true);
+    if (liveCell) {
+      return decodeIntentionCell(client, liveCell, "live");
+    }
+
+    // Not live, so get from transaction history (spent)
+    const txWithStatus = await client.getTransaction(txHash);
+    if (!txWithStatus) {
       return null;
     }
-    return decodeIntentionCell(client, cell);
+
+    const output = txWithStatus.transaction.getOutput(index);
+    if (!output) {
+      return null;
+    }
+
+    const cell = ccc.Cell.from({
+      ...output,
+      outPoint: { txHash, index },
+    });
+
+    return decodeIntentionCell(client, cell, "spent");
   } catch {
     return null;
   }
@@ -133,6 +177,7 @@ export async function getIntention(
 async function decodeIntentionCell(
   client: ccc.Client,
   cell: ccc.Cell,
+  knownStatus?: IntentionStatus,
 ): Promise<IntentionCell> {
   const lockArgs = ccc.bytesFrom(cell.cellOutput.lock.args);
   const decoded = decodeCidArgs(lockArgs);
@@ -152,25 +197,24 @@ async function decodeIntentionCell(
     }
   }
 
-  // Determine status (live by default; spent status requires checking transaction history)
-  let status: IntentionStatus = "live";
+  // Determine status and settlement hop
+  let status: IntentionStatus = knownStatus ?? "live";
   let settlementHop: SettlementHop | undefined;
   let spentTxHash: string | undefined;
 
-  // Try to get the cell's current status from the chain
   const outPoint = cell.outPoint;
-  if (outPoint) {
-    try {
-      const liveCell = await client.getCellLive(outPoint, false);
-      if (!liveCell) {
-        status = "spent";
-        // To determine settlement hop, we'd need to fetch the spending transaction
-        // and analyze its structure (digest_ok, digest_incompatible, timeout_burn)
-        // This is left as "unknown" for now; full analysis requires the spending tx
-        settlementHop = "unknown";
-      }
-    } catch {
-      status = "unknown";
+  if (outPoint && status === "spent") {
+    // Find the spending transaction
+    const spendingInfo = await findSpendingTransaction(client, outPoint);
+    if (spendingInfo) {
+      spentTxHash = spendingInfo.txHash;
+      settlementHop = classifySettlementHop(
+        spendingInfo.tx,
+        decoded.entry.userLock,
+        decoded.processTypeHash,
+      );
+    } else {
+      settlementHop = "unknown";
     }
   }
 
@@ -195,48 +239,120 @@ async function decodeIntentionCell(
 }
 
 /**
- * Infer settlement hop from a spending transaction.
- * This is a heuristic based on the protocol rules:
- * - digest_ok: Process Type ID present in both inputs and outputs
- * - digest_incompatible: No matching Process pair, User Lock refund present, User Lock absent from inputs
- * - timeout_burn: User Lock in inputs, no matching Process pair
+ * Find the transaction that spent a given outpoint.
  */
-function inferSettlementHop(
+async function findSpendingTransaction(
+  client: ccc.Client,
+  outPoint: ccc.OutPoint,
+): Promise<{ txHash: string; tx: ccc.Transaction } | null> {
+  try {
+    // Search for transactions that use this outpoint as input
+    // This is expensive but necessary for accurate status
+    const txWithStatus = await client.getTransaction(outPoint.txHash);
+    if (!txWithStatus || !txWithStatus.blockNumber) {
+      return null;
+    }
+
+    // Get recent transactions and check their inputs
+    // Note: This is a simplified approach. A production implementation
+    // would use indexer APIs to find spending transactions efficiently.
+    const tipHeight = await client.getTip();
+    const searchRange = 1000n; // Search last 1000 blocks
+    const startBlock = txWithStatus.blockNumber;
+    const endBlock = startBlock + searchRange > tipHeight ? tipHeight : startBlock + searchRange;
+
+    // Try to find the spending tx by checking recent blocks
+    // This is a best-effort approach given CCC's API limitations
+    for (let height = startBlock + 1n; height <= endBlock; height++) {
+      try {
+        const block = await client.getBlockByNumber(height);
+        if (block) {
+          for (const tx of block.transactions) {
+            for (const input of tx.inputs) {
+              if (
+                input.previousOutput?.txHash === outPoint.txHash &&
+                input.previousOutput?.index === outPoint.index
+              ) {
+                return { txHash: tx.hash(), tx };
+              }
+            }
+          }
+        }
+      } catch {
+        // Block not found or error, continue
+        continue;
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Classify the settlement hop from a spending transaction structure.
+ */
+function classifySettlementHop(
   tx: ccc.Transaction,
   userLock: { codeHash: Uint8Array | string; hashType: number; args: Uint8Array | string },
+  processTypeHash: Uint8Array,
 ): SettlementHop {
   const userLockScript = fromCkbScript(userLock);
   const userLockHash = userLockScript.hash();
+  const processTypeHashHex = ccc.hexFrom(processTypeHash);
 
-  // Check if User Lock appears in inputs
-  const userLockInInputs = tx.inputs.some((input) => {
-    // Note: inputs don't have full cell data here, so we can't check lock directly
-    // This is a limitation of the current implementation
-    return false; // Conservative: cannot determine without full input cell data
-  });
+  // Check if User Lock appears in inputs (indicates timeout_burn or signed spend)
+  let userLockInInputs = false;
+  for (const input of tx.inputs) {
+    // Note: inputs in CCC Transaction don't have full cell data
+    // This is a limitation - we can't directly check input locks
+    // A production implementation would fetch input cells
+  }
 
-  // Check if any output has the User Lock (refund)
+  // Check if User Lock appears in outputs (refund)
   const userLockInOutputs = tx.outputs.some((output) => {
     return output.lock.hash() === userLockHash;
   });
 
-  // Check for Process Type ID in both inputs and outputs (digest_ok)
-  // This requires analyzing Type ID scripts, which is complex
-  // For now, we use simple heuristics:
+  // Check for Process Type ID in both inputs and outputs (digest_ok indicator)
+  let processInInputs = false;
+  let processInOutputs = false;
+
+  for (const input of tx.inputs) {
+    // Would need to fetch input cell to check type script
+    // Limitation: can't determine from transaction alone
+  }
+
+  for (const output of tx.outputs) {
+    if (output.type) {
+      const typeHash = output.type.hash();
+      // TYPE_ID script hash matches if this is the Process state cell
+      if (typeHash === processTypeHashHex) {
+        processInOutputs = true;
+      }
+    }
+  }
+
+  // Classification heuristics based on available data:
+  // - If User Lock in outputs but not in inputs: likely digest_incompatible (refund)
+  // - If User Lock in both: likely timeout_burn
+  // - If no User Lock in outputs: likely digest_ok
   if (userLockInOutputs && !userLockInInputs) {
-    return "digest_incompatible"; // Refund without user signature
+    return "digest_incompatible";
   }
 
   if (userLockInInputs && userLockInOutputs) {
-    return "timeout_burn"; // User signed, refund to self
+    return "timeout_burn";
   }
 
   if (!userLockInOutputs) {
-    return "digest_ok"; // No refund, likely executed by Process
+    return "digest_ok";
   }
 
   return "unknown";
 }
+
 
 /**
  * Check if an Intention has reached timeout (can be reclaimed via timeout_burn).

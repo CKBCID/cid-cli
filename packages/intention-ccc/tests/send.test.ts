@@ -23,6 +23,9 @@ const mockConfig: CidConfig = {
 function createMockSigner() {
   const mockClient = {
     addressPrefix: "ckt",
+    async getFeeRate() {
+      return 1000n;
+    },
   } as unknown as ccc.Client;
 
   const mockSigner = {
@@ -412,7 +415,12 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
   };
 
   function createSignerWithLockArgs(args: string) {
-    const mockClient = { addressPrefix: "ckt" } as unknown as ccc.Client;
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getFeeRate() {
+        return 1000n;
+      },
+    } as unknown as ccc.Client;
     return {
       client: mockClient,
       async getRecommendedAddressObj() {
@@ -543,7 +551,12 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
   });
 
   it("estimate rejects data2 user lock like sendIntention", async () => {
-    const mockClient = { addressPrefix: "ckt" } as unknown as ccc.Client;
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getFeeRate() {
+        return 1000n;
+      },
+    } as unknown as ccc.Client;
     const signer = {
       client: mockClient,
       async getRecommendedAddressObj() {
@@ -559,5 +572,60 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
     await expect(
       estimateIntentionCost(signer, mockConfig, processTypeHash, payload, 500_00000000n),
     ).rejects.toThrow("User lock hash_type data2 is not supported");
+  });
+});
+
+describe("estimateIntentionCost fee rate", () => {
+  const processTypeHash = "0x" + "42".repeat(32);
+  const payload = new Uint8Array([1, 2, 3, 4]);
+  const capacity = 250_00000000n;
+
+  function createSignerWithFeeRate(feeRate: bigint | Error) {
+    const getFeeRate = vi.fn(async () => {
+      if (feeRate instanceof Error) throw feeRate;
+      return feeRate;
+    });
+    const signer = {
+      client: { addressPrefix: "ckt", getFeeRate } as unknown as ccc.Client,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "type",
+            args: "0xaabb",
+          }),
+        };
+      },
+    } as unknown as ccc.Signer;
+    return { signer, getFeeRate };
+  }
+
+  it("uses the client network fee rate when feeRate is omitted", async () => {
+    const { signer, getFeeRate } = createSignerWithFeeRate(3000n);
+    const omitted = await estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity);
+    expect(getFeeRate).toHaveBeenCalled();
+
+    const explicit3000 = await estimateIntentionCost(
+      signer, mockConfig, processTypeHash, payload, capacity, undefined, 3000n,
+    );
+    const explicit1000 = await estimateIntentionCost(
+      signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n,
+    );
+    expect(omitted).toBe(explicit3000);
+    // (800 * 3000) / 1000 - (800 * 1000) / 1000 = 1600
+    expect(omitted - explicit1000).toBe(1600n);
+  });
+
+  it("does not query the client fee rate when feeRate is given", async () => {
+    const { signer, getFeeRate } = createSignerWithFeeRate(3000n);
+    await estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, undefined, 2000n);
+    expect(getFeeRate).not.toHaveBeenCalled();
+  });
+
+  it("propagates client fee rate errors instead of falling back", async () => {
+    const { signer } = createSignerWithFeeRate(new Error("RPC unavailable"));
+    await expect(
+      estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity),
+    ).rejects.toThrow("RPC unavailable");
   });
 });

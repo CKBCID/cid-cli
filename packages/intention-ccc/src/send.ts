@@ -231,7 +231,8 @@ export async function sendIntention(
  * @param intentionCapacity - Desired Intention output capacity in shannons
  *   (CKB: must be strictly > occupied; xUDT: must be >= occupied)
  * @param xUdt - Optional xUDT asset
- * @param feeRate - Optional fee rate (default: network minimum)
+ * @param feeRate - Optional fee rate in shannons per KB (default: the network fee
+ *   rate from `signer.client.getFeeRate()`, same source as `estimateTimeoutReclaimFee`)
  * @returns Estimated total capacity needed (Intention + fee + change dust)
  * @throws If the user lock is unsupported (data2), inputs are invalid, or
  *   `intentionCapacity` violates the occupied-capacity rule
@@ -256,8 +257,9 @@ export async function estimateIntentionCost(
   );
 
   // Rough estimate: Intention + 2 inputs + 1 change + fee
-  // Actual tx size ~600-800 bytes, at 1000 shannons/KB = ~1000 shannons
-  const rate = feeRate ?? 1000n;
+  // Actual tx size ~600-800 bytes. When feeRate is omitted, use the network fee
+  // rate from the signer's client (RPC errors propagate, no silent fallback).
+  const rate = feeRate ?? (await signer.client.getFeeRate());
   const estimatedFee = (800n * rate) / 1000n;
   const changeDust = 6_100_000_000n; // ~61 CKB typical secp cell minimum
 

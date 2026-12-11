@@ -245,7 +245,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 ### Send Functions
 
 - `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell
-- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate total cost. Uses the signer's user lock to compute occupied capacity with the same rules as `sendIntention` (CKB: capacity strictly > occupied; xUDT: capacity >= occupied) and throws for the same invalid inputs (e.g. data2 user lock)
+- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate total cost. Uses the signer's user lock to compute occupied capacity with the same rules as `sendIntention` (CKB: capacity strictly > occupied; xUDT: capacity >= occupied) and throws for the same invalid inputs (e.g. data2 user lock). `feeRate` defaults to the signer's client network fee rate (`signer.client.getFeeRate()`)
 
 ### Query Functions
 

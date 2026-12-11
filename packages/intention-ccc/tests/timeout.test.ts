@@ -158,4 +158,115 @@ describe("reclaimTimeout header deps", () => {
       reclaimTimeout(mockSigner, mockConfig, mockIntention),
     ).rejects.toThrow("Timeout not reached");
   });
+
+  it("includes extraCellDeps in transaction", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const customCellDep = {
+      outPoint: {
+        txHash: "0x" + "99".repeat(32),
+        index: 5,
+      },
+      depType: "code" as const,
+    };
+
+    let capturedTx: ccc.Transaction | undefined;
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getTransaction(txHash: string) {
+        return {
+          transaction: ccc.Transaction.from({}),
+          status: "committed",
+          blockNumber: packHeight,
+        };
+      },
+      async getTipHeader() {
+        return {
+          number: judgeHeight,
+          hash: "0x" + "ff".repeat(32),
+        } as ccc.ClientBlockHeader;
+      },
+      async getHeaderByNumber(height: bigint) {
+        if (height === packHeight) {
+          return {
+            number: packHeight,
+            hash: "0x" + "aa".repeat(32),
+          } as ccc.ClientBlockHeader;
+        } else if (height === judgeHeight) {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        }
+        return undefined;
+      },
+      async getCellLive() {
+        return {
+          cellOutput: {
+            capacity: mockIntention.capacity,
+            lock: ccc.Script.from({
+              codeHash: "0x" + "11".repeat(32),
+              hashType: "type",
+              args: "0xaabb",
+            }),
+          },
+          outputData: "0x",
+        };
+      },
+    } as unknown as ccc.Client;
+
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "type",
+            args: "0xaabb",
+          }),
+        };
+      },
+      async sendTransaction(tx: ccc.Transaction) {
+        capturedTx = tx;
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue(0n);
+
+    await reclaimTimeout(mockSigner, mockConfig, mockIntention, {
+      extraCellDeps: [customCellDep],
+    });
+
+    expect(capturedTx).toBeDefined();
+    expect(capturedTx!.cellDeps.length).toBeGreaterThan(0);
+    
+    // Check that custom cell dep is included
+    const hasCustomDep = capturedTx!.cellDeps.some(
+      (dep) =>
+        dep.outPoint.txHash === customCellDep.outPoint.txHash &&
+        Number(dep.outPoint.index) === customCellDep.outPoint.index
+    );
+    expect(hasCustomDep).toBe(true);
+  });
 });

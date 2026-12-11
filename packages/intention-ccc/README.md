@@ -170,7 +170,15 @@ if (intention.status === "live") {
   const canReclaim = await isTimeoutReached(client, intention);
   if (canReclaim) {
     console.log("Timeout reached, reclaiming...");
+    
+    // For secp256k1 user lock (default)
     const result = await reclaimTimeout(signer, config, intention);
+    
+    // For non-secp user lock, provide its cell dep
+    // const result = await reclaimTimeout(signer, config, intention, {
+    //   extraCellDeps: [customUserLockDep]
+    // });
+    
     console.log(`Reclaimed via timeout_burn: ${result.txHash}`);
   } else {
     console.log("Timeout not reached yet");
@@ -214,7 +222,9 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 
 ### Timeout Functions
 
-- `reclaimTimeout(signer, config, intentionCell, feeRate?)`: Build and send a timeout_burn transaction
+- `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction
+  - `options.feeRate?: bigint` - Optional fee rate in shannons per KB
+  - `options.extraCellDeps?: CellDepLike[]` - Optional cell deps for non-secp user locks
 - `estimateTimeoutReclaimFee(client, intentionCell, feeRate?)`: Estimate reclaim fee
 - `canReclaimTimeout(signer, intentionCell)`: Check if signer controls the User Lock
 

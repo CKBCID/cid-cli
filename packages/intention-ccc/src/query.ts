@@ -174,8 +174,9 @@ export async function getIntention(
     // Check transaction status
     const status = txWithStatus.status;
     
-    // If transaction is pending or proposed, cell is pending (not yet committed)
-    if (status === "pending" || status === "proposed") {
+    // If transaction is sent, pending, or proposed, cell is pending (not yet committed)
+    // CCC waitTransaction treats "sent" like "pending"
+    if (status === "sent" || status === "pending" || status === "proposed") {
       const cell = ccc.Cell.from({
         ...output,
         outPoint: { txHash, index },
@@ -183,13 +184,29 @@ export async function getIntention(
       return decodeIntentionCell(client, cell, "pending");
     }
 
-    // Transaction is committed but cell not live -> must be spent
+    // Transaction is committed but cell not live -> check if actually spent
     if (status === "committed") {
       const cell = ccc.Cell.from({
         ...output,
         outPoint: { txHash, index },
       });
-      return decodeIntentionCell(client, cell, "spent");
+      
+      // getCellLive miss for committed tx could mean spent OR indexer lag
+      // Verify by finding the spending transaction
+      const spendingInfo = await findSpendingTransaction(
+        client,
+        ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
+        cell.cellOutput.lock,
+      );
+      
+      if (spendingInfo) {
+        // Found spending tx -> definitely spent
+        return decodeIntentionCell(client, cell, "spent");
+      } else {
+        // No spending tx found - could be indexer lag or other issue
+        // Return "pending" to indicate uncertain state rather than falsely claiming spent
+        return decodeIntentionCell(client, cell, "pending");
+      }
     }
 
     // Unknown status or rejected
@@ -298,7 +315,7 @@ export async function findSpendingTransaction(
         for (const input of tx.inputs) {
           if (
             input.previousOutput?.txHash === outPoint.txHash &&
-            input.previousOutput?.index === outPoint.index
+            Number(input.previousOutput?.index) === Number(outPoint.index)
           ) {
             return { txHash: txInfo.txHash, tx };
           }

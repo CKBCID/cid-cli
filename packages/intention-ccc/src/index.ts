@@ -56,6 +56,9 @@ export {
   canReclaimTimeout,
 } from "./timeout.js";
 
+// Export timeout types
+export type { TimeoutReclaimOptions } from "./timeout.js";
+
 // Re-export commonly used CCC types for convenience
 export type { Signer, Client, Script, Cell } from "@ckb-ccc/core";
 export { ccc } from "@ckb-ccc/core";

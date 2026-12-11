@@ -7,6 +7,17 @@ import type {
 import { TIMEOUT_BLOCKS, fromCkbScript, isStandardXUdt, encodeXUdtAmount } from "./utils.js";
 
 /**
+ * Options for timeout reclaim transaction.
+ */
+export interface TimeoutReclaimOptions {
+  /** Optional fee rate in shannons per KB (default: network minimum) */
+  feeRate?: bigint;
+  /** Optional additional cell deps (e.g. for non-secp user locks).
+   * If the user lock is not Secp256k1Blake160, provide its script dep here. */
+  extraCellDeps?: ccc.CellDepLike[];
+}
+
+/**
  * Build and send a timeout reclaim (timeout_burn) transaction.
  * This reclaims an Intention that has exceeded the timeout window.
  *
@@ -19,9 +30,7 @@ import { TIMEOUT_BLOCKS, fromCkbScript, isStandardXUdt, encodeXUdtAmount } from 
  * @param signer - CCC Signer instance (must control the User Lock)
  * @param config - CID lock configuration
  * @param intentionCell - The Intention cell to reclaim
- * @param feeRate - Optional fee rate in shannons per KB
- * @param extraCellDeps - Optional additional cell deps (e.g. for non-secp user locks).
- *                        If the user lock is not Secp256k1Blake160, provide its script dep here.
+ * @param options - Optional configuration (feeRate, extraCellDeps)
  * @returns Transaction hash
  *
  * @example
@@ -29,8 +38,13 @@ import { TIMEOUT_BLOCKS, fromCkbScript, isStandardXUdt, encodeXUdtAmount } from 
  * // For secp256k1 user lock (default)
  * const result = await reclaimTimeout(signer, config, intentionCell);
  *
+ * // With custom fee rate
+ * const result = await reclaimTimeout(signer, config, intentionCell, { feeRate: 2000n });
+ *
  * // For custom user lock, provide its cell dep
- * const result = await reclaimTimeout(signer, config, intentionCell, undefined, [customLockDep]);
+ * const result = await reclaimTimeout(signer, config, intentionCell, {
+ *   extraCellDeps: [customLockDep]
+ * });
  * console.log(`Timeout reclaim tx: ${result.txHash}`);
  * ```
  */
@@ -38,9 +52,9 @@ export async function reclaimTimeout(
   signer: ccc.Signer,
   config: CidConfig,
   intentionCell: IntentionCell,
-  feeRate?: bigint,
-  extraCellDeps?: ccc.CellDepLike[],
+  options?: TimeoutReclaimOptions,
 ): Promise<TimeoutReclaimResult> {
+  const { feeRate, extraCellDeps } = options ?? {};
   const client = signer.client;
 
   // 1. Verify timeout has been reached

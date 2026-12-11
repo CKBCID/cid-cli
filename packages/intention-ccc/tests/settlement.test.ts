@@ -24,13 +24,15 @@ const mockConfig: CidConfig = {
 describe("Settlement classification", () => {
   describe("digest_ok settlement", () => {
     it("detects Process Type ID in both inputs and outputs", async () => {
-      const processTypeHash = "0x" + "42".repeat(32);
-
+      // Create a realistic TYPE_ID type script with arbitrary args
       const processType = ccc.Script.from({
         codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
         hashType: "type",
-        args: processTypeHash,
+        args: "0x" + "aa".repeat(32) + "00000000", // Realistic TYPE_ID args: first input outpoint hash + index
       });
+
+      // processTypeHash is the HASH of the TYPE_ID type script, not its args
+      const processTypeHash = processType.hash();
 
       const userLock = {
         codeHash: "0x" + "11".repeat(32),
@@ -111,7 +113,15 @@ describe("Settlement classification", () => {
 
   describe("digest_incompatible settlement", () => {
     it("detects refund without Process pair and User Lock absent from inputs", async () => {
-      const processTypeHash = "0x" + "42".repeat(32);
+      // Create a realistic TYPE_ID type script
+      const processType = ccc.Script.from({
+        codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
+        hashType: "type",
+        args: "0x" + "aa".repeat(32) + "00000000",
+      });
+
+      // processTypeHash is the hash of the TYPE_ID type script
+      const processTypeHash = processType.hash();
 
       const userLock = {
         codeHash: "0x" + "11".repeat(32),
@@ -181,7 +191,15 @@ describe("Settlement classification", () => {
 
   describe("timeout_burn settlement", () => {
     it("detects User Lock in inputs with refund", async () => {
-      const processTypeHash = "0x" + "42".repeat(32);
+      // Create a realistic TYPE_ID type script
+      const processType = ccc.Script.from({
+        codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
+        hashType: "type",
+        args: "0x" + "aa".repeat(32) + "00000000",
+      });
+
+      // processTypeHash is the hash of the TYPE_ID type script
+      const processTypeHash = processType.hash();
 
       const userLock = {
         codeHash: "0x" + "11".repeat(32),
@@ -261,13 +279,22 @@ describe("Settlement classification", () => {
   });
 
   describe("Process type script hash matching", () => {
-    it("matches Process Type ID by args (32-byte type hash)", async () => {
-      const processTypeHash = "0x" + "42".repeat(32);
+    it("matches Process Type ID by script hash, not args", async () => {
+      // Create the CORRECT Process TYPE_ID type script
+      const correctProcessType = ccc.Script.from({
+        codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
+        hashType: "type",
+        args: "0x" + "aa".repeat(32) + "00000000",
+      });
 
+      // processTypeHash is the hash of this TYPE_ID type script
+      const processTypeHash = correctProcessType.hash();
+
+      // Create a WRONG Process TYPE_ID type script with different args
       const wrongProcessType = ccc.Script.from({
         codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
         hashType: "type",
-        args: "0x" + "ff".repeat(32), // Different hash
+        args: "0x" + "ff".repeat(32) + "00000000", // Different args → different script hash
       });
 
       const userLock = {

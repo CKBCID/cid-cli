@@ -312,10 +312,11 @@ export async function classifySettlementHop(
           userLockInInputs = true;
         }
         
-        // Check if input has Process Type ID (Type ID script with args = processTypeHash)
+        // Check if input has Process state cell (TYPE_ID type script whose hash = processTypeHash)
+        // Per protocol: processTypeHash is the script hash of the Process TYPE_ID type script
         if (cell.cellOutput.type) {
-          const typeArgs = cell.cellOutput.type.args;
-          if (typeArgs === processTypeHashHex) {
+          const typeScriptHash = cell.cellOutput.type.hash();
+          if (typeScriptHash === processTypeHashHex) {
             processInInputs = true;
           }
         }
@@ -336,8 +337,8 @@ export async function classifySettlementHop(
     }
     
     if (output.type) {
-      const typeArgs = output.type.args;
-      if (typeArgs === processTypeHashHex) {
+      const typeScriptHash = output.type.hash();
+      if (typeScriptHash === processTypeHashHex) {
         processInOutputs = true;
       }
     }

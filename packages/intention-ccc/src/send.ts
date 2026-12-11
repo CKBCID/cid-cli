@@ -46,6 +46,17 @@ export async function sendIntention(
   // 1. Build Intention lock args
   const userLockAddress = await signer.getRecommendedAddressObj();
   const userLockScript = userLockAddress.script;
+
+  // Protocol only supports data/type/data1 (hash_type 0/1/2) for user locks
+  // See: protocol contracts utils.rs and calculator validate_intention_args
+  if (userLockScript.hashType === "data2") {
+    throw new Error(
+      "User lock hash_type data2 is not supported by CID protocol. " +
+      "Only data, type, and data1 are allowed. " +
+      "A data2 user lock would create an Intention that can never be spent."
+    );
+  }
+
   const userLock = toCkbScript(userLockScript);
 
   const processTypeHashBytes = ccc.bytesFrom(toCccHex(processTypeHash));

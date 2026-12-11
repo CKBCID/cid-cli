@@ -190,4 +190,106 @@ describe("estimateIntentionCost validation", () => {
       estimateIntentionCost(mockClient, mockConfig, processTypeHash, payload, capacity, xUdt),
     ).resolves.toBeDefined();
   });
+
+  it("rejects user lock with data2 hash_type", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+    } as unknown as ccc.Client;
+
+    // Create signer with data2 user lock
+    const mockSignerWithData2 = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "data2", // Invalid for CID protocol
+            args: "0xaabb",
+          }),
+        };
+      },
+      async sendTransaction(_tx: ccc.Transaction) {
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    const processTypeHash = "0x" + "42".repeat(32);
+    const payload = new Uint8Array([1, 2, 3]);
+    const capacity = 100_00000000n;
+
+    // Should reject data2 user lock
+    await expect(
+      sendIntention(mockSignerWithData2, mockConfig, processTypeHash, payload, capacity),
+    ).rejects.toThrow(
+      "User lock hash_type data2 is not supported by CID protocol"
+    );
+  });
+
+  it("accepts user lock with data hash_type", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+    } as unknown as ccc.Client;
+
+    const mockSignerWithData = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "data", // Valid
+            args: "0xaabb",
+          }),
+        };
+      },
+      async sendTransaction(_tx: ccc.Transaction) {
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue(0n);
+
+    const processTypeHash = "0x" + "42".repeat(32);
+    const payload = new Uint8Array([1, 2, 3]);
+    const capacity = 200_00000000n; // 200 CKB, well above occupied
+
+    // Should accept data hash_type
+    await expect(
+      sendIntention(mockSignerWithData, mockConfig, processTypeHash, payload, capacity),
+    ).resolves.toBeDefined();
+  });
+
+  it("accepts user lock with data1 hash_type", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+    } as unknown as ccc.Client;
+
+    const mockSignerWithData1 = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "data1", // Valid
+            args: "0xaabb",
+          }),
+        };
+      },
+      async sendTransaction(_tx: ccc.Transaction) {
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue(0n);
+
+    const processTypeHash = "0x" + "42".repeat(32);
+    const payload = new Uint8Array([1, 2, 3]);
+    const capacity = 200_00000000n; // 200 CKB, well above occupied
+
+    // Should accept data1 hash_type
+    await expect(
+      sendIntention(mockSignerWithData1, mockConfig, processTypeHash, payload, capacity),
+    ).resolves.toBeDefined();
+  });
 });

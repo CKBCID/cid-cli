@@ -54,8 +54,10 @@ import { ccc } from "@ckb-ccc/core";
 import { sendIntention } from "@ckb-cid/intention-ccc";
 
 // Initialize CCC client and signer
-const client = ccc.ClientPublicTestnet.new(); // or ClientPublicMainnet.new()
+const clientOwner = ccc.ClientPublicTestnet.open(); // or ClientPublicMainnet.open()
+const client = clientOwner.value;
 const signer = new ccc.SignerCkbPrivateKey(client, "0x..."); // or other signer
+// Call `await clientOwner.dispose()` when done
 
 // Send a pure CKB Intention
 const result = await sendIntention(

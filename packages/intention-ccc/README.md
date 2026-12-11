@@ -221,9 +221,11 @@ if (intention.status === "live") {
 ```typescript
 import { estimateIntentionCost, estimateTimeoutReclaimFee } from "@ckb-cid/intention-ccc";
 
-// Estimate total cost for sending an Intention
+// Estimate total cost for sending an Intention.
+// Takes the signer: occupied capacity is computed from the signer's user lock,
+// exactly as sendIntention does, so the same capacity rules apply.
 const totalCost = await estimateIntentionCost(
-  client,
+  signer,
   config,
   processTypeHash,
   payloadData,
@@ -231,8 +233,10 @@ const totalCost = await estimateIntentionCost(
 );
 console.log(`Estimated total cost: ${totalCost} shannons`);
 
-// Estimate fee for timeout reclaim
-const reclaimFee = await estimateTimeoutReclaimFee(client, intention);
+// Estimate fee for timeout reclaim.
+// Size is derived from the actual Intention cell (User Lock args, xUDT type/data)
+// and the reclaim transaction shape built by reclaimTimeout.
+const reclaimFee = await estimateTimeoutReclaimFee(client, config, intention);
 console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 ```
 
@@ -241,7 +245,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 ### Send Functions
 
 - `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell
-- `estimateIntentionCost(client, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate total cost
+- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate total cost. Uses the signer's user lock to compute occupied capacity with the same rules as `sendIntention` (CKB: capacity strictly > occupied; xUDT: capacity >= occupied) and throws for the same invalid inputs (e.g. data2 user lock)
 
 ### Query Functions
 
@@ -255,7 +259,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 - `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction
   - `options.feeRate?: bigint` - Optional fee rate in shannons per KB
   - `options.extraCellDeps?: CellDepLike[]` - Optional cell deps for non-secp user locks
-- `estimateTimeoutReclaimFee(client, intentionCell, feeRate?)`: Estimate reclaim fee
+- `estimateTimeoutReclaimFee(client, config, intentionCell, feeRate?, extraCellDeps?)`: Estimate reclaim fee from the actual Intention cell and the reclaim transaction shape built by `reclaimTimeout` (assumes one fee input and one change output locked by the User Lock, secp256k1-sized lock witness). `feeRate` defaults to the client's network fee rate
 - `canReclaimTimeout(signer, intentionCell)`: Check if signer controls the User Lock
 
 ### Types

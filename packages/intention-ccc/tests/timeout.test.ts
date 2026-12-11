@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
-import { reclaimTimeout } from "../src/timeout.js";
+import { reclaimTimeout, estimateTimeoutReclaimFee } from "../src/timeout.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
 
 // Mock config
@@ -268,5 +268,179 @@ describe("reclaimTimeout header deps", () => {
         Number(dep.outPoint.index) === customCellDep.outPoint.index
     );
     expect(hasCustomDep).toBe(true);
+  });
+});
+
+describe("estimateTimeoutReclaimFee", () => {
+  function makeIntention(opts: {
+    userLockArgs: Uint8Array;
+    payload?: Uint8Array;
+    xUdtArgs?: string;
+  }): IntentionCell {
+    return {
+      cell: {} as ccc.Cell,
+      outPoint: { txHash: "0x" + "aa".repeat(32), index: 0 },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: opts.userLockArgs,
+      },
+      payload: opts.payload ?? new Uint8Array([1, 2, 3, 4]),
+      capacity: 300_000_000_000n,
+      xUdt: opts.xUdtArgs
+        ? {
+            typeScript: ccc.Script.from({
+              codeHash: "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95",
+              hashType: "data1",
+              args: opts.xUdtArgs,
+            }),
+            amount: 1000n,
+          }
+        : undefined,
+      status: "live",
+    };
+  }
+
+  const dep = (txHash: string, depType: "code" | "depGroup" = "depGroup") => ({
+    cellDep: { outPoint: { txHash, index: 0 }, depType },
+  });
+
+  function makeClient(feeRate = 1000n) {
+    return {
+      addressPrefix: "ckt",
+      async getKnownScript(script: ccc.KnownScript) {
+        if (script === ccc.KnownScript.Secp256k1Blake160) {
+          return { cellDeps: [dep("0x" + "71".repeat(32))] };
+        }
+        if (script === ccc.KnownScript.XUdt) {
+          return { cellDeps: [dep("0x" + "72".repeat(32), "code")] };
+        }
+        return { cellDeps: [] };
+      },
+      async getCellDeps(...infos: unknown[]) {
+        return infos.flat().map((i) => ccc.CellDep.from((i as { cellDep: ccc.CellDepLike }).cellDep));
+      },
+      async getFeeRate() {
+        return feeRate;
+      },
+    } as unknown as ccc.Client;
+  }
+
+  it("changes with the User Lock args size of the Intention cell", async () => {
+    const client = makeClient();
+    const shortLock = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const longLock = makeIntention({ userLockArgs: new Uint8Array(28) });
+
+    const shortFee = await estimateTimeoutReclaimFee(client, mockConfig, shortLock, 1000n);
+    const longFee = await estimateTimeoutReclaimFee(client, mockConfig, longLock, 1000n);
+
+    // Refund output + assumed change output each carry the user lock: +8 args bytes x 2 outputs
+    expect(longFee - shortFee).toBe(16n);
+  });
+
+  it("changes with xUDT type script / data of the Intention cell", async () => {
+    const client = makeClient();
+    const ckb = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const xudt = makeIntention({ userLockArgs: new Uint8Array(20), xUdtArgs: "0x" + "55".repeat(32) });
+    const xudtLongType = makeIntention({
+      userLockArgs: new Uint8Array(20),
+      xUdtArgs: "0x" + "55".repeat(64),
+    });
+
+    const ckbFee = await estimateTimeoutReclaimFee(client, mockConfig, ckb, 1000n);
+    const xudtFee = await estimateTimeoutReclaimFee(client, mockConfig, xudt, 1000n);
+    const xudtLongFee = await estimateTimeoutReclaimFee(client, mockConfig, xudtLongType, 1000n);
+
+    expect(xudtFee).toBeGreaterThan(ckbFee);
+    // Longer xUDT args on the refund output type script
+    expect(xudtLongFee - xudtFee).toBe(32n);
+  });
+
+  it("does not depend on payload size (payload is not part of the reclaim tx)", async () => {
+    const client = makeClient();
+    const a = makeIntention({ userLockArgs: new Uint8Array(20), payload: new Uint8Array(4) });
+    const b = makeIntention({ userLockArgs: new Uint8Array(20), payload: new Uint8Array(400) });
+    expect(await estimateTimeoutReclaimFee(client, mockConfig, a, 1000n)).toBe(
+      await estimateTimeoutReclaimFee(client, mockConfig, b, 1000n),
+    );
+  });
+
+  it("scales with fee rate and uses the client fee rate when omitted", async () => {
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const base = await estimateTimeoutReclaimFee(makeClient(1000n), mockConfig, intention, 1000n);
+    const doubled = await estimateTimeoutReclaimFee(makeClient(1000n), mockConfig, intention, 2000n);
+    expect(doubled).toBe(base * 2n);
+    const fromClient = await estimateTimeoutReclaimFee(makeClient(3000n), mockConfig, intention);
+    expect(fromClient).toBe(base * 3n);
+  });
+
+  it("includes extraCellDeps in the estimated size", async () => {
+    const client = makeClient();
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const base = await estimateTimeoutReclaimFee(client, mockConfig, intention, 1000n);
+    const withDep = await estimateTimeoutReclaimFee(client, mockConfig, intention, 1000n, [
+      { outPoint: { txHash: "0x" + "99".repeat(32), index: 0 }, depType: "code" },
+    ]);
+    expect(withDep - base).toBe(37n); // CellDep: 32-byte tx hash + 4-byte index + 1-byte dep type
+  });
+
+  it("matches the serialized size of the transaction reclaimTimeout builds (plus assumed completion)", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+    const intention = makeIntention({ userLockArgs: new Uint8Array(28) });
+    let captured: ccc.Transaction | undefined;
+
+    const client = {
+      ...(makeClient() as unknown as Record<string, unknown>),
+      async getTransaction() {
+        return { transaction: ccc.Transaction.from({}), status: "committed", blockNumber: packHeight };
+      },
+      async getTipHeader() {
+        return { number: judgeHeight, hash: "0x" + "ff".repeat(32) } as ccc.ClientBlockHeader;
+      },
+      async getHeaderByNumber(height: bigint) {
+        return {
+          number: height,
+          hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+        } as ccc.ClientBlockHeader;
+      },
+    } as unknown as ccc.Client;
+
+    const signer = {
+      client,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "type",
+            args: "0x" + "00".repeat(28),
+          }),
+        };
+      },
+      async sendTransaction(tx: ccc.Transaction) {
+        captured = tx;
+        return "0x" + "bb".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
+
+    await reclaimTimeout(signer, mockConfig, intention);
+    expect(captured).toBeDefined();
+
+    // Rebuild the assumed completion on top of what reclaimTimeout built
+    const tx = captured!.clone();
+    const userLock = tx.outputs[0].lock;
+    tx.inputs.push(
+      ccc.CellInput.from({ previousOutput: { txHash: "0x" + "00".repeat(32), index: 1 } }),
+    );
+    tx.addOutput({ lock: userLock, capacity: 0n });
+    while (tx.witnesses.length < tx.inputs.length) tx.witnesses.push("0x");
+    tx.setWitnessArgs(1, ccc.WitnessArgs.from({ lock: ccc.hexFrom(new Uint8Array(65)) }));
+
+    const estimate = await estimateTimeoutReclaimFee(client, mockConfig, intention, 1000n);
+    expect(estimate).toBe(tx.estimateFee(1000n));
   });
 });

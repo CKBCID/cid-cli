@@ -176,15 +176,13 @@ describe("sendIntention validation", () => {
     // For 4-byte payload: 32 + 4 + 100 = 136 byte args
     // With typical lock overhead, this gave occupied ~ 220+ CKB
 
-    // New implementation uses actual encodeCidArgs with typical 20-byte user lock args
-    // For 4-byte payload with typical secp: actual molecule encoding ~ 165 bytes args
-    // This gives occupied ~ 180 CKB
+    // The implementation uses actual encodeCidArgs with the signer's real user lock
 
     // The fix: estimate should now use realistic encoding, not inflated padding
     // Verify estimate accepts a reasonable capacity (200 CKB)
     await expect(
       estimateIntentionCost(
-        signer.client,
+        signer,
         mockConfig,
         processTypeHash,
         payload,
@@ -195,7 +193,7 @@ describe("sendIntention validation", () => {
     // And verify it still validates minimum (rejects too-small capacity)
     await expect(
       estimateIntentionCost(
-        signer.client,
+        signer,
         mockConfig,
         processTypeHash,
         payload,
@@ -274,9 +272,7 @@ describe("sendIntention validation", () => {
 
 describe("estimateIntentionCost validation", () => {
   it("respects xUDT capacity rules", async () => {
-    const mockClient = {
-      addressPrefix: "ckt",
-    } as unknown as ccc.Client;
+    const signer = createMockSigner();
 
     const processTypeHash = "0x" + "42".repeat(32);
     const payload = new Uint8Array([1, 2, 3, 4]);
@@ -295,7 +291,7 @@ describe("estimateIntentionCost validation", () => {
 
     // Should not throw for xUDT with sufficient capacity
     await expect(
-      estimateIntentionCost(mockClient, mockConfig, processTypeHash, payload, capacity, xUdt),
+      estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, xUdt),
     ).resolves.toBeDefined();
   });
 
@@ -399,5 +395,169 @@ describe("estimateIntentionCost validation", () => {
     await expect(
       sendIntention(mockSignerWithData1, mockConfig, processTypeHash, payload, capacity),
     ).resolves.toBeDefined();
+  });
+});
+
+describe("estimateIntentionCost boundary agrees with sendIntention", () => {
+  const processTypeHash = "0x" + "42".repeat(32);
+  const payload = new Uint8Array([1, 2, 3, 4]);
+
+  const xUdt = {
+    typeScript: ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    }),
+    amount: 1000000n,
+  };
+
+  function createSignerWithLockArgs(args: string) {
+    const mockClient = { addressPrefix: "ckt" } as unknown as ccc.Client;
+    return {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "type",
+            args,
+          }),
+        };
+      },
+      async sendTransaction(_tx: ccc.Transaction) {
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+  }
+
+  async function occupiedFor(
+    signer: ccc.Signer,
+    withXUdt: boolean,
+  ): Promise<bigint> {
+    const userLock = await signer.getRecommendedAddressObj();
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    const cidArgs = createCidArgs({
+      processTypeHash: ccc.bytesFrom(processTypeHash),
+      userLock: toCkbScript(userLock.script),
+      payloadData: payload,
+    });
+    const intentionLock = ccc.Script.from({
+      codeHash: mockConfig.cidLock.codeHash,
+      hashType: mockConfig.cidLock.hashType,
+      args: ccc.hexFrom(encodeCidArgs(cidArgs)),
+    });
+    return withXUdt
+      ? occupiedCapacity(intentionLock, ccc.Script.from(xUdt.typeScript), 16)
+      : occupiedCapacity(intentionLock, undefined, 0);
+  }
+
+  async function accepts(p: Promise<unknown>): Promise<boolean> {
+    try {
+      await p;
+      return true;
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("occupied")) return false;
+      throw e;
+    }
+  }
+
+  function mockCompletion() {
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByUdt").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
+    vi.spyOn(ccc.Transaction.prototype, "getInputsUdtBalance").mockResolvedValue(1000000n);
+  }
+
+  // User locks whose args are not 20 bytes: shorter (2 bytes) and longer
+  // (multisig-style 28 bytes), plus a standard 20-byte secp lock.
+  const locks: Array<[string, string]> = [
+    ["2-byte args", "0xaabb"],
+    ["20-byte args (secp)", "0x" + "22".repeat(20)],
+    ["28-byte args (multisig-style)", "0x" + "33".repeat(28)],
+  ];
+
+  for (const [label, args] of locks) {
+    it(`CKB: estimate and send share the strictly->occupied floor (${label})`, async () => {
+      mockCompletion();
+      const signer = createSignerWithLockArgs(args);
+      const occupied = await occupiedFor(signer, false);
+
+      for (const capacity of [occupied - 1n, occupied, occupied + 1n, occupied + 2n]) {
+        const est = await accepts(
+          estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity),
+        );
+        const send = await accepts(
+          sendIntention(signer, mockConfig, processTypeHash, payload, capacity),
+        );
+        expect(est).toBe(send);
+        expect(send).toBe(capacity > occupied);
+      }
+    });
+
+    it(`xUDT: estimate and send share the >=occupied floor (${label})`, async () => {
+      mockCompletion();
+      const signer = createSignerWithLockArgs(args);
+      const occupied = await occupiedFor(signer, true);
+
+      for (const capacity of [occupied - 2n, occupied - 1n, occupied, occupied + 1n]) {
+        const est = await accepts(
+          estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, xUdt),
+        );
+        const send = await accepts(
+          sendIntention(signer, mockConfig, processTypeHash, payload, capacity, xUdt),
+        );
+        expect(est).toBe(send);
+        expect(send).toBe(capacity >= occupied);
+      }
+    });
+  }
+
+  it("occupied floor differs between short and long user locks", async () => {
+    const shortLock = await occupiedFor(createSignerWithLockArgs("0xaabb"), false);
+    const secpLock = await occupiedFor(createSignerWithLockArgs("0x" + "22".repeat(20)), false);
+    const longLock = await occupiedFor(createSignerWithLockArgs("0x" + "33".repeat(28)), false);
+    expect(shortLock).toBeLessThan(secpLock);
+    expect(secpLock).toBeLessThan(longLock);
+
+    // A capacity just above the short lock's floor is rejected for the long lock,
+    // by both estimate and send.
+    mockCompletion();
+    const longSigner = createSignerWithLockArgs("0x" + "33".repeat(28));
+    const capacity = shortLock + 1n;
+    expect(
+      await accepts(estimateIntentionCost(longSigner, mockConfig, processTypeHash, payload, capacity)),
+    ).toBe(false);
+    expect(
+      await accepts(sendIntention(longSigner, mockConfig, processTypeHash, payload, capacity)),
+    ).toBe(false);
+
+    // A capacity at the long lock's occupied value is accepted by both for the short lock.
+    const shortSigner = createSignerWithLockArgs("0xaabb");
+    expect(
+      await accepts(estimateIntentionCost(shortSigner, mockConfig, processTypeHash, payload, longLock)),
+    ).toBe(true);
+    expect(
+      await accepts(sendIntention(shortSigner, mockConfig, processTypeHash, payload, longLock)),
+    ).toBe(true);
+  });
+
+  it("estimate rejects data2 user lock like sendIntention", async () => {
+    const mockClient = { addressPrefix: "ckt" } as unknown as ccc.Client;
+    const signer = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return {
+          script: ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "data2",
+            args: "0xaabb",
+          }),
+        };
+      },
+    } as unknown as ccc.Signer;
+    await expect(
+      estimateIntentionCost(signer, mockConfig, processTypeHash, payload, 500_00000000n),
+    ).rejects.toThrow("User lock hash_type data2 is not supported");
   });
 });

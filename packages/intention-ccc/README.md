@@ -54,13 +54,15 @@ The `getIntention` function returns an `IntentionCell` with a `status` field tha
 | **`"live"`** | Intention is live and unspent | `getCellLive` returns the cell |
 | **`"pending"`** | Transaction is in mempool or not yet committed | Transaction status is `"sent"`, `"pending"`, or `"proposed"` |
 | **`"spent"`** | Intention has been spent (settled or reclaimed) | Transaction is committed, cell not live, **and** spending transaction found via indexer |
-| **`"unknown"`** | Spend status is uncertain | Transaction is committed, cell not live, **but** no spending transaction found (indexer lag, lookup error, or indexer unavailable) |
+| **`"unknown"`** | Spend status is uncertain | Transaction is committed, cell not live, **but** no spending transaction found (successful lookup with empty result = indexer lag) |
 | **`null`** | Intention not found | Transaction doesn't exist, invalid output index, or transaction rejected |
+| **throws Error** | Lookup or decode failure | Indexer/RPC network error, or cell has CID lock but malformed args (not a valid CID Intention) |
 
 **Key distinctions**:
-- **`"pending"` vs `"unknown"`**: `"pending"` means the creating transaction is still in mempool (not yet committed). `"unknown"` means the transaction is committed but we cannot determine if the cell is spent (indexer lag or lookup failure).
+- **`"pending"` vs `"unknown"`**: `"pending"` means the creating transaction is still in mempool (not yet committed). `"unknown"` means the transaction is committed but we cannot determine if the cell is spent due to **indexer lag** (successful lookup found no spending tx).
+- **`"unknown"` vs Error**: `"unknown"` is returned when the indexer lookup **succeeds** but finds no spending transaction (lag). If the indexer/RPC lookup **fails** (network error), the function **throws** an error that propagates to the caller.
 - **`"spent"` requires proof**: An Intention is only marked `"spent"` when the spending transaction is **actually found** via the indexer. This prevents falsely marking live cells as spent due to indexer lag.
-- **`"unknown"` for safety**: When a committed cell is not live but no spending transaction can be found, the status is `"unknown"` rather than incorrectly claiming `"spent"` or `"pending"`.
+- **`null` vs Error**: `null` is returned only when the transaction genuinely doesn't exist, the output index is invalid, or the transaction was rejected. If the cell exists but has malformed CID lock args, the function **throws** an error (not a valid CID Intention).
 
 **Settlement hop classification** (when `status === "spent"`):
 - `"digest_ok"`: Process pair found (normal settlement)

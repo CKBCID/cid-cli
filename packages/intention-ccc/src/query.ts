@@ -69,8 +69,10 @@ export async function findIntentionsByProcess(
       if (decoded.length >= limit) {
         break;
       }
-    } catch {
-      // Skip malformed cells (invalid CID entry encoding)
+    } catch (error) {
+      // Skip malformed cells (invalid CID entry molecule encoding)
+      // For live cells, decodeIntentionCell only throws on malformed data, not network errors
+      // Network errors would propagate from the outer findCells iterator
       continue;
     }
   }
@@ -118,8 +120,10 @@ export async function findIntentionsByUser(
     let decoded: IntentionCell;
     try {
       decoded = await decodeIntentionCell(client, cell, "live");
-    } catch {
-      // Skip malformed cells (invalid CID entry encoding)
+    } catch (error) {
+      // Skip malformed cells (invalid CID entry molecule encoding)
+      // For live cells, decodeIntentionCell only throws on malformed data, not network errors
+      // Network errors would propagate from the outer findCells iterator
       continue;
     }
     
@@ -151,9 +155,8 @@ export async function getIntention(
   txHash: string,
   index: number,
 ): Promise<IntentionCell | null> {
-  try {
-    // First try to get as live cell
-    const liveCell = await client.getCellLive({ txHash, index }, true);
+  // First try to get as live cell
+  const liveCell = await client.getCellLive({ txHash, index }, true);
     if (liveCell) {
       return decodeIntentionCell(client, liveCell, "live");
     }
@@ -193,35 +196,28 @@ export async function getIntention(
       
       // getCellLive miss for committed tx could mean spent OR indexer lag
       // Verify by finding the spending transaction
-      try {
-        const spendingInfo = await findSpendingTransaction(
-          client,
-          ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
-          cell.cellOutput.lock,
-        );
-        
-        if (spendingInfo) {
-          // Found spending tx -> definitely spent
-          // Pass spendingInfo to avoid double lookup in decodeIntentionCell
-          return decodeIntentionCell(client, cell, "spent", spendingInfo);
-        } else {
-          // No spending tx found (empty result, not an error)
-          // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
-          // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
-          return decodeIntentionCell(client, cell, "unknown");
-        }
-      } catch (error) {
-        // Indexer/RPC lookup error (network failure, etc.)
-        // Return "unknown" but this represents a lookup error, not just lag
+      // If indexer/RPC fails, the error propagates to the caller
+      const spendingInfo = await findSpendingTransaction(
+        client,
+        ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
+        cell.cellOutput.lock,
+      );
+      
+      if (spendingInfo) {
+        // Found spending tx -> definitely spent
+        // Pass spendingInfo to avoid double lookup in decodeIntentionCell
+        return decodeIntentionCell(client, cell, "spent", spendingInfo);
+      } else {
+        // No spending tx found (empty result from successful lookup)
+        // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
+        // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
+        // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
         return decodeIntentionCell(client, cell, "unknown");
       }
     }
 
-    // Unknown status or rejected
-    return null;
-  } catch {
-    return null;
-  }
+  // Unknown status or rejected
+  return null;
 }
 
 /**

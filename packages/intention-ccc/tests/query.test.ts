@@ -260,7 +260,7 @@ describe("getIntention status detection", () => {
     expect(result!.payload).toEqual(payload);
   });
 
-  it("returns unknown when indexer lookup fails", async () => {
+  it("throws error when indexer lookup fails (network error)", async () => {
     const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
     
     const processTypeHash = new Uint8Array(32).fill(0x42);
@@ -318,12 +318,59 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, txHash, 0);
+    // Error should propagate, not return "unknown" or null
+    await expect(getIntention(mockClient, txHash, 0)).rejects.toThrow("Indexer connection failed");
+  });
+
+  it("throws error when cell has malformed CID args", async () => {
+    const txHash = "0x" + "ee".repeat(32);
     
-    expect(result).not.toBeNull();
-    // Returns "unknown" when indexer lookup fails (not "spent" or "pending")
-    expect(result!.status).toBe("unknown");
-    expect(result!.payload).toEqual(payload);
+    // Cell with CID lock but malformed args (not valid molecule encoding)
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: "0xdeadbeef", // Malformed args (not valid CID molecule)
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return {
+          cell: {
+            cellOutput: mockTx.outputs[0],
+            outputData: "0x",
+          },
+          blockNumber: 1000n,
+          outPoint: { txHash, index: 0 },
+        };
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed",
+            transaction: mockTx,
+            blockNumber: 1000n,
+          };
+        }
+        return null;
+      },
+    } as unknown as ccc.Client;
+    
+    // Error should propagate (malformed CID args), not return null
+    await expect(getIntention(mockClient, txHash, 0)).rejects.toThrow();
   });
 
   it("returns null when transaction not found", async () => {

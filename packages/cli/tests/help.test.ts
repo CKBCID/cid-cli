@@ -55,6 +55,8 @@ describe("cid help surface", () => {
     expect(out).toContain("--config");
     expect(out).toContain("--network");
     expect(out).toContain("--json");
+    // Blindbox should not appear in top-level help
+    expect(out).not.toContain("blindbox");
   });
 
   it("lists process subcommands", () => {

@@ -38,9 +38,6 @@ importers:
         specifier: 2.6.1
         version: 2.6.1
     devDependencies:
-      '@ckb-cid/payload-blindbox':
-        specifier: workspace:*
-        version: link:../payload-blindbox
       '@types/node':
         specifier: 22.10.2
         version: 22.10.2

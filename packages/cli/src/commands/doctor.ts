@@ -46,8 +46,10 @@ export function registerDoctorCommand(parent: Command, getGlobals: () => GlobalO
 
       checks.push({
         name: "default_plugin",
-        ok: Boolean(config.defaultPlugin),
-        detail: config.defaultPlugin ?? "unset",
+        ok: true,
+        detail: config.defaultPlugin
+          ? config.defaultPlugin
+          : "unset (optional; payload passed via --payload-hex)",
       });
 
       // Package wiring

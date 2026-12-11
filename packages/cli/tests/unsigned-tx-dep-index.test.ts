@@ -8,15 +8,14 @@ import {
   buildUnsignedTxSkeleton,
   parseDepIndex,
 } from "../src/ckb/intention-tx.js";
-import { SCRIPT_HASH_TYPE, scriptFromJson } from "@ckb-cid/intention";
-import {
-  PLUGIN_ID,
-  blindboxPayloadFromJson,
-  encodeBlindboxPayload,
-} from "@ckb-cid/payload-blindbox";
+import { SCRIPT_HASH_TYPE, scriptFromJson, hexToBytes } from "@ckb-cid/intention";
 import { buildProgram } from "../src/index.js";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
+
+// Golden payload hex for blindbox with beneficiary (ab*32, type, 0x01020304) and box (cd*32, index 7)
+const GOLDEN_PAYLOAD_HEX =
+  "0x750000000c0000004500000039000000100000003000000031000000abababababababababababababababababababababababababababababababab010400000001020304300000000c0000002c000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd07000000";
 
 describe("parseDepIndex", () => {
   it("parses hex and decimal cell_dep indexes", () => {
@@ -38,19 +37,7 @@ describe("unsigned-tx cidLockDep.index", () => {
       hash_type: SCRIPT_HASH_TYPE.type,
       args: "0x" + "22".repeat(20),
     });
-    const payloadData = encodeBlindboxPayload(
-      blindboxPayloadFromJson({
-        beneficiary: {
-          code_hash: "0x" + "ab".repeat(32),
-          hash_type: "type",
-          args: "0x01020304",
-        },
-        box_out_point: {
-          tx_hash: "0x" + "cd".repeat(32),
-          index: 7,
-        },
-      }),
-    );
+    const payloadData = hexToBytes(GOLDEN_PAYLOAD_HEX);
 
     const encoded = buildLockArgs({
       processTypeHash: "0x" + "42".repeat(32),
@@ -61,7 +48,7 @@ describe("unsigned-tx cidLockDep.index", () => {
         hashType: "type",
       },
       intentionCapacity: 60000000000n,
-      plugin: PLUGIN_ID,
+      plugin: "generic",
     });
 
     const skeleton = buildUnsignedTxSkeleton({
@@ -81,21 +68,6 @@ describe("unsigned-tx cidLockDep.index", () => {
   });
 
   it("CLI unsigned-tx encode keeps hex cidLockDep.index from config", async () => {
-    // Encode blindbox payload separately (using the library in test, not in CLI)
-    const payloadData = encodeBlindboxPayload(
-      blindboxPayloadFromJson({
-        beneficiary: {
-          code_hash: "0x" + "ab".repeat(32),
-          hash_type: "type",
-          args: "0x01020304",
-        },
-        box_out_point: {
-          tx_hash: "0x" + "cd".repeat(32),
-          index: 7,
-        },
-      }),
-    );
-    
     const dir = mkdtempSync(join(tmpdir(), "cid-dep-"));
     const configPath = join(dir, "config.yaml");
     writeFileSync(
@@ -122,8 +94,6 @@ intentionCapacity: "60000000000"
     const program = buildProgram();
     program.exitOverride();
     
-    const { bytesToHex } = await import("@ckb-cid/intention");
-    
     await program.parseAsync([
       "node",
       "cid",
@@ -137,7 +107,7 @@ intentionCapacity: "60000000000"
       "--user-lock",
       resolve(repoRoot, "fixtures/blindbox-encode/user-lock.json"),
       "--payload-hex",
-      bytesToHex(payloadData),
+      GOLDEN_PAYLOAD_HEX,
     ]);
 
     const parsed = JSON.parse(chunks.join("")) as {

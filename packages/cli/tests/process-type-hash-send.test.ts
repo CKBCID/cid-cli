@@ -5,30 +5,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/index.js";
 import { exampleConfigYaml, requireProcessTypeHashForSend } from "../src/config.js";
-import { bytesToHex } from "@ckb-cid/intention";
-import {
-  blindboxPayloadFromJson,
-  encodeBlindboxPayload,
-} from "@ckb-cid/payload-blindbox";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 
-// Pre-encode a sample payload for testing
-const samplePayloadHex = bytesToHex(
-  encodeBlindboxPayload(
-    blindboxPayloadFromJson({
-      beneficiary: {
-        code_hash: "0x" + "ab".repeat(32),
-        hash_type: "type",
-        args: "0x01020304",
-      },
-      box_out_point: {
-        tx_hash: "0x" + "cd".repeat(32),
-        index: 7,
-      },
-    }),
-  ),
-);
+// Golden payload hex for blindbox with beneficiary (ab*32, type, 0x01020304) and box (cd*32, index 7)
+const GOLDEN_PAYLOAD_HEX =
+  "0x750000000c0000004500000039000000100000003000000031000000abababababababababababababababababababababababababababababababab010400000001020304300000000c0000002c000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd07000000";
 
 const sendArgs = (configPath: string) => [
   "node",
@@ -38,7 +20,7 @@ const sendArgs = (configPath: string) => [
   "intention",
   "send",
   "--payload-hex",
-  samplePayloadHex,
+  GOLDEN_PAYLOAD_HEX,
 ];
 
 describe("requireProcessTypeHashForSend", () => {

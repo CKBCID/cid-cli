@@ -158,23 +158,42 @@ export async function getIntention(
       return decodeIntentionCell(client, liveCell, "live");
     }
 
-    // Not live, so get from transaction history (spent)
+    // Not live - check if creating transaction exists and its status
     const txWithStatus = await client.getTransaction(txHash);
     if (!txWithStatus) {
+      // Transaction doesn't exist
       return null;
     }
 
+    // Check if the output index exists
     const output = txWithStatus.transaction.getOutput(index);
     if (!output) {
       return null;
     }
 
-    const cell = ccc.Cell.from({
-      ...output,
-      outPoint: { txHash, index },
-    });
+    // Check transaction status
+    const status = txWithStatus.status;
+    
+    // If transaction is pending or proposed, cell is pending (not yet committed)
+    if (status === "pending" || status === "proposed") {
+      const cell = ccc.Cell.from({
+        ...output,
+        outPoint: { txHash, index },
+      });
+      return decodeIntentionCell(client, cell, "pending");
+    }
 
-    return decodeIntentionCell(client, cell, "spent");
+    // Transaction is committed but cell not live -> must be spent
+    if (status === "committed") {
+      const cell = ccc.Cell.from({
+        ...output,
+        outPoint: { txHash, index },
+      });
+      return decodeIntentionCell(client, cell, "spent");
+    }
+
+    // Unknown status or rejected
+    return null;
   } catch {
     return null;
   }

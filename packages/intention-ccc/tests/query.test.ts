@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ccc } from "@ckb-ccc/core";
-import { findIntentionsByProcess, findIntentionsByUser } from "../src/query.js";
+import { findIntentionsByProcess, findIntentionsByUser, getIntention } from "../src/query.js";
 import type { CidConfig } from "../src/types.js";
 
 // Mock config
@@ -80,6 +80,227 @@ describe("findIntentionsByUser search mode", () => {
 
     const result = await findIntentionsByUser(mockClient, mockConfig, userLock, 10);
     expect(result).toEqual([]);
+  });
+});
+
+describe("getIntention status detection", () => {
+  it("returns live Intention when cell is live", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([1, 2, 3]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive(outPoint: any, withData: boolean) {
+        return ccc.Cell.from({
+          outPoint,
+          cellOutput: {
+            capacity: 100_00000000n,
+            lock: ccc.Script.from({
+              codeHash: mockConfig.cidLock.codeHash,
+              hashType: mockConfig.cidLock.hashType,
+              args: ccc.hexFrom(lockArgsBytes),
+            }),
+          },
+          outputData: "0x",
+        });
+      },
+      async getTransaction() {
+        return { blockNumber: 1000n };
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, "0x" + "aa".repeat(32), 0);
+    
+    expect(result).not.toBeNull();
+    expect(result!.status).toBe("live");
+    expect(result!.payload).toEqual(payload);
+  });
+
+  it("returns pending Intention when transaction is pending", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([4, 5, 6]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "bb".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not live yet
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "pending", // Transaction is pending
+            transaction: mockTx,
+          };
+        }
+        return null;
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, txHash, 0);
+    
+    expect(result).not.toBeNull();
+    expect(result!.status).toBe("pending");
+    expect(result!.payload).toEqual(payload);
+  });
+
+  it("returns spent Intention with settlement hop when committed but not live", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([7, 8, 9]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "cc".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not live (spent)
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed", // Transaction is committed
+            transaction: mockTx,
+          };
+        }
+        return null;
+      },
+      async getCell() {
+        // Return null to simulate spent cell
+        return null;
+      },
+      async *findTransactions() {
+        // Return empty - no spending transaction found in this simplified mock
+        return;
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, txHash, 0);
+    
+    expect(result).not.toBeNull();
+    expect(result!.status).toBe("spent");
+    expect(result!.payload).toEqual(payload);
+    // settlementHop should be "unknown" since we can't find spending tx in mock
+    expect(result!.settlementHop).toBe("unknown");
+  });
+
+  it("returns null when transaction not found", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null;
+      },
+      async getTransaction() {
+        return null; // Transaction doesn't exist
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, "0x" + "dd".repeat(32), 0);
+    
+    expect(result).toBeNull();
+  });
+
+  it("returns null when output index is invalid", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null;
+      },
+      async getTransaction() {
+        return {
+          status: "committed",
+          transaction: {
+            getOutput(index: number) {
+              return null; // Invalid index
+            },
+            outputs: [],
+            outputsData: [],
+          },
+        };
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, "0x" + "ee".repeat(32), 99);
+    
+    expect(result).toBeNull();
   });
 });
 

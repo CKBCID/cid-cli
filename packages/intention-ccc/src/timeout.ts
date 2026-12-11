@@ -20,11 +20,17 @@ import { TIMEOUT_BLOCKS, fromCkbScript, isStandardXUdt, encodeXUdtAmount } from 
  * @param config - CID lock configuration
  * @param intentionCell - The Intention cell to reclaim
  * @param feeRate - Optional fee rate in shannons per KB
+ * @param extraCellDeps - Optional additional cell deps (e.g. for non-secp user locks).
+ *                        If the user lock is not Secp256k1Blake160, provide its script dep here.
  * @returns Transaction hash
  *
  * @example
  * ```typescript
+ * // For secp256k1 user lock (default)
  * const result = await reclaimTimeout(signer, config, intentionCell);
+ *
+ * // For custom user lock, provide its cell dep
+ * const result = await reclaimTimeout(signer, config, intentionCell, undefined, [customLockDep]);
  * console.log(`Timeout reclaim tx: ${result.txHash}`);
  * ```
  */
@@ -33,6 +39,7 @@ export async function reclaimTimeout(
   config: CidConfig,
   intentionCell: IntentionCell,
   feeRate?: bigint,
+  extraCellDeps?: ccc.CellDepLike[],
 ): Promise<TimeoutReclaimResult> {
   const client = signer.client;
 
@@ -121,7 +128,15 @@ export async function reclaimTimeout(
 
   // 7. Add fee inputs from signer (User Lock)
   // The refund output has exact capacity, so fee must come from additional inputs
+  
+  // Add Secp256k1Blake160 dep by default (most common user lock)
   await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.Secp256k1Blake160);
+  
+  // Add any extra cell deps provided by caller (e.g. for non-secp user locks)
+  if (extraCellDeps) {
+    tx.addCellDeps(...extraCellDeps);
+  }
+  
   await tx.completeInputsByCapacity(signer);
   await tx.completeFeeBy(signer, feeRate);
 

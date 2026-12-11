@@ -149,18 +149,32 @@ import {
 // Get a specific Intention
 const intention = await getIntention(client, txHash, 0);
 if (!intention) {
-  console.log("Intention not found or already spent");
+  console.log("Intention not found (transaction doesn't exist or invalid output index)");
   return;
 }
 
-// Check if timeout has been reached (10800 blocks ~ 36 hours)
-const canReclaim = await isTimeoutReached(client, intention);
-if (canReclaim) {
-  console.log("Timeout reached, reclaiming...");
-  const result = await reclaimTimeout(signer, config, intention);
-  console.log(`Reclaimed via timeout_burn: ${result.txHash}`);
-} else {
-  console.log("Timeout not reached yet");
+// Check status
+if (intention.status === "spent") {
+  console.log(`Intention already spent: ${intention.settlementHop}`);
+  return;
+}
+
+if (intention.status === "pending") {
+  console.log("Intention transaction is still pending");
+  return;
+}
+
+// Only live Intentions can be reclaimed
+if (intention.status === "live") {
+  // Check if timeout has been reached (10800 blocks ~ 36 hours)
+  const canReclaim = await isTimeoutReached(client, intention);
+  if (canReclaim) {
+    console.log("Timeout reached, reclaiming...");
+    const result = await reclaimTimeout(signer, config, intention);
+    console.log(`Reclaimed via timeout_burn: ${result.txHash}`);
+  } else {
+    console.log("Timeout not reached yet");
+  }
 }
 ```
 

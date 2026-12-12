@@ -19,6 +19,53 @@ const mockConfig: CidConfig = {
   },
 };
 
+/** Attach getCell / findCellsByLock so reclaimTimeout can ensure a User Lock fee input. */
+function withUserLockFeeCells(
+  client: Record<string, unknown>,
+  intention: IntentionCell,
+): Record<string, unknown> {
+  const userLock = ccc.Script.from({
+    codeHash: intention.userLock.codeHash,
+    hashType: "type",
+    args: ccc.hexFrom(intention.userLock.args),
+  });
+  const feeCell = ccc.Cell.from({
+    outPoint: { txHash: "0x" + "55".repeat(32), index: 0 },
+    cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+    outputData: "0x",
+  });
+  client.getCell = async (outPoint: { txHash: string; index: number | bigint }) => {
+    const index = Number(outPoint.index);
+    if (
+      outPoint.txHash === intention.outPoint.txHash &&
+      index === intention.outPoint.index
+    ) {
+      return ccc.Cell.from({
+        outPoint: { txHash: outPoint.txHash, index },
+        cellOutput: {
+          capacity: intention.capacity,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: "0x" + "42".repeat(40),
+          }),
+        },
+        outputData: "0x",
+      });
+    }
+    if (outPoint.txHash === feeCell.outPoint.txHash && index === Number(feeCell.outPoint.index)) {
+      return feeCell;
+    }
+    return null;
+  };
+  client.findCellsByLock = async function* (lock: ccc.ScriptLike) {
+    if (ccc.Script.from(lock).hash() === userLock.hash()) {
+      yield feeCell;
+    }
+  };
+  return client;
+}
+
 /**
  * Tests that exercise real sendIntention/reclaimTimeout transaction assembly
  * by mocking client/signer to simulate collected inputs and verifying outputs.
@@ -133,26 +180,29 @@ describe("Real transaction assembly", () => {
         status: "live",
       };
 
-      const mockClient = {
-        addressPrefix: "ckt",
-        async getTransaction() {
-          return { blockNumber: packHeight };
+      const mockClient = withUserLockFeeCells(
+        {
+          addressPrefix: "ckt",
+          async getTransaction() {
+            return { blockNumber: packHeight };
+          },
+          async getTipHeader() {
+            return { number: judgeHeight };
+          },
+          async getHeaderByNumber(height: bigint) {
+            if (height === packHeight) {
+              return { number: packHeight, hash: "0x" + "aa".repeat(32) };
+            } else if (height === judgeHeight) {
+              return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
+            }
+            return undefined;
+          },
+          async getKnownScript() {
+            return { cellDeps: [] };
+          },
         },
-        async getTipHeader() {
-          return { number: judgeHeight };
-        },
-        async getHeaderByNumber(height: bigint) {
-          if (height === packHeight) {
-            return { number: packHeight, hash: "0x" + "aa".repeat(32) };
-          } else if (height === judgeHeight) {
-            return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
-          }
-          return undefined;
-        },
-        async getKnownScript() {
-          return { cellDeps: [] };
-        },
-      } as unknown as ccc.Client;
+        mockIntention,
+      ) as unknown as ccc.Client;
 
       const mockSigner = {
         client: mockClient,
@@ -220,26 +270,29 @@ describe("Real transaction assembly", () => {
         status: "live",
       };
 
-      const mockClient = {
-        addressPrefix: "ckt",
-        async getTransaction() {
-          return { blockNumber: packHeight };
+      const mockClient = withUserLockFeeCells(
+        {
+          addressPrefix: "ckt",
+          async getTransaction() {
+            return { blockNumber: packHeight };
+          },
+          async getTipHeader() {
+            return { number: judgeHeight };
+          },
+          async getHeaderByNumber(height: bigint) {
+            if (height === packHeight) {
+              return { number: packHeight, hash: "0x" + "aa".repeat(32) };
+            } else if (height === judgeHeight) {
+              return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
+            }
+            return undefined;
+          },
+          async getKnownScript() {
+            return { cellDeps: [] };
+          },
         },
-        async getTipHeader() {
-          return { number: judgeHeight };
-        },
-        async getHeaderByNumber(height: bigint) {
-          if (height === packHeight) {
-            return { number: packHeight, hash: "0x" + "aa".repeat(32) };
-          } else if (height === judgeHeight) {
-            return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
-          }
-          return undefined;
-        },
-        async getKnownScript() {
-          return { cellDeps: [] };
-        },
-      } as unknown as ccc.Client;
+        mockIntention,
+      ) as unknown as ccc.Client;
 
       const mockSigner = {
         client: mockClient,
@@ -307,26 +360,29 @@ describe("Real transaction assembly", () => {
         status: "live",
       };
 
-      const mockClient = {
-        addressPrefix: "ckt",
-        async getTransaction() {
-          return { blockNumber: packHeight };
+      const mockClient = withUserLockFeeCells(
+        {
+          addressPrefix: "ckt",
+          async getTransaction() {
+            return { blockNumber: packHeight };
+          },
+          async getTipHeader() {
+            return { number: judgeHeight };
+          },
+          async getHeaderByNumber(height: bigint) {
+            if (height === packHeight) {
+              return { number: packHeight, hash: "0x" + "aa".repeat(32) };
+            } else if (height === judgeHeight) {
+              return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
+            }
+            return undefined;
+          },
+          async getKnownScript() {
+            return { cellDeps: [] };
+          },
         },
-        async getTipHeader() {
-          return { number: judgeHeight };
-        },
-        async getHeaderByNumber(height: bigint) {
-          if (height === packHeight) {
-            return { number: packHeight, hash: "0x" + "aa".repeat(32) };
-          } else if (height === judgeHeight) {
-            return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
-          }
-          return undefined;
-        },
-        async getKnownScript() {
-          return { cellDeps: [] };
-        },
-      } as unknown as ccc.Client;
+        mockIntention,
+      ) as unknown as ccc.Client;
 
       const mockSigner = {
         client: mockClient,

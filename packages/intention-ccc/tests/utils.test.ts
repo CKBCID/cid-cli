@@ -192,9 +192,21 @@ describe("@ckb-cid/intention-ccc utils", () => {
       expect(decoded).toBe(amount);
     });
 
-    it("decodes zero amount", () => {
-      const zero = encodeXUdtAmount(0n);
-      expect(Array.from(zero)).toEqual(Array(16).fill(0));
+    it("encodes max u128 amount", () => {
+      const max = (1n << 128n) - 1n;
+      const encoded = encodeXUdtAmount(max);
+      expect(decodeXUdtAmount(encoded)).toBe(max);
+    });
+
+    it("rejects zero, negative, and overflowing amounts on encode", () => {
+      expect(() => encodeXUdtAmount(0n)).toThrow("xUDT amount out of range");
+      expect(() => encodeXUdtAmount(-1n)).toThrow("xUDT amount out of range");
+      expect(() => encodeXUdtAmount((1n << 128n) + 1n)).toThrow("xUDT amount out of range");
+      expect(() => encodeXUdtAmount(1n << 128n)).toThrow("xUDT amount out of range");
+    });
+
+    it("decodes zero amount from on-chain data without encoding", () => {
+      const zero = new Uint8Array(16);
       expect(decodeXUdtAmount(zero)).toBe(0n);
     });
 

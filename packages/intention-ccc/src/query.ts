@@ -19,7 +19,7 @@ import {
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
- * @param processTypeHash - Process state cell TYPE_ID script hash (32 bytes hex)
+ * @param processTypeHash - Script hash of the Process state cell's TYPE_ID type script (32 bytes hex)
  * @param limit - Maximum number of cells to return (default: 100)
  * @returns Array of decoded Intention cells
  *
@@ -145,78 +145,107 @@ export async function findIntentionsByUser(
 }
 
 /**
+ * Whether a lock script is the configured CID Intention lock (code_hash + hash_type).
+ * Args are Intention-specific and are not part of the identity check.
+ */
+export function isCidIntentionLock(
+  lock: ccc.ScriptLike,
+  config: CidConfig,
+): boolean {
+  const script = ccc.Script.from(lock);
+  return (
+    script.codeHash.toLowerCase() === config.cidLock.codeHash.toLowerCase() &&
+    script.hashType === config.cidLock.hashType
+  );
+}
+
+/**
  * Get a specific Intention cell by outpoint and decode it.
  *
+ * Distinguishes non-CID cells from malformed CID Intentions:
+ * - Output not locked by the configured CID lock → returns `null` (not an Intention)
+ * - CID lock with malformed args → throws (recognized lock, invalid encoding)
+ *
  * @param client - CCC Client instance
+ * @param config - CID lock configuration (used to verify the cell's lock identity)
  * @param txHash - Transaction hash
  * @param index - Output index
- * @returns Decoded Intention cell with status, or null if not found
+ * @returns Decoded Intention cell with status, or null if not found / not a CID Intention
  */
 export async function getIntention(
   client: ccc.Client,
+  config: CidConfig,
   txHash: string,
   index: number,
 ): Promise<IntentionCell | null> {
   // First try to get as live cell
   const liveCell = await client.getCellLive({ txHash, index }, true);
-    if (liveCell) {
-      return decodeIntentionCell(client, liveCell, "live");
-    }
-
-    // Not live - check if creating transaction exists and its status
-    const txWithStatus = await client.getTransaction(txHash);
-    if (!txWithStatus) {
-      // Transaction doesn't exist
+  if (liveCell) {
+    if (!isCidIntentionLock(liveCell.cellOutput.lock, config)) {
       return null;
     }
+    return decodeIntentionCell(client, liveCell, "live");
+  }
 
-    // Check if the output index exists
-    const output = txWithStatus.transaction.getOutput(index);
-    if (!output) {
-      return null;
-    }
+  // Not live - check if creating transaction exists and its status
+  const txWithStatus = await client.getTransaction(txHash);
+  if (!txWithStatus) {
+    // Transaction doesn't exist
+    return null;
+  }
 
-    // Check transaction status
-    const status = txWithStatus.status;
-    
-    // If transaction is sent, pending, or proposed, cell is pending (not yet committed)
-    // CCC waitTransaction treats "sent" like "pending"
-    if (status === "sent" || status === "pending" || status === "proposed") {
-      const cell = ccc.Cell.from({
-        ...output,
-        outPoint: { txHash, index },
-      });
-      return decodeIntentionCell(client, cell, "pending");
-    }
+  // Check if the output index exists
+  const output = txWithStatus.transaction.getOutput(index);
+  if (!output) {
+    return null;
+  }
 
-    // Transaction is committed but cell not live -> check if actually spent
-    if (status === "committed") {
-      const cell = ccc.Cell.from({
-        ...output,
-        outPoint: { txHash, index },
-      });
-      
-      // getCellLive miss for committed tx could mean spent OR indexer lag
-      // Verify by finding the spending transaction
-      // If indexer/RPC fails, the error propagates to the caller
-      const spendingInfo = await findSpendingTransaction(
-        client,
-        ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
-        cell.cellOutput.lock,
-      );
-      
-      if (spendingInfo) {
-        // Found spending tx -> definitely spent
-        // Pass spendingInfo to avoid double lookup in decodeIntentionCell
-        return decodeIntentionCell(client, cell, "spent", spendingInfo);
-      } else {
-        // No spending tx found (empty result from successful lookup)
-        // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
-        // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
-        // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
-        return decodeIntentionCell(client, cell, "unknown");
-      }
+  // Non-CID locks are not Intentions (including pending/spent lookup paths)
+  if (!isCidIntentionLock(output.cellOutput.lock, config)) {
+    return null;
+  }
+
+  // Check transaction status
+  const status = txWithStatus.status;
+
+  // If transaction is sent, pending, or proposed, cell is pending (not yet committed)
+  // CCC waitTransaction treats "sent" like "pending"
+  if (status === "sent" || status === "pending" || status === "proposed") {
+    const cell = ccc.Cell.from({
+      ...output,
+      outPoint: { txHash, index },
+    });
+    return decodeIntentionCell(client, cell, "pending");
+  }
+
+  // Transaction is committed but cell not live -> check if actually spent
+  if (status === "committed") {
+    const cell = ccc.Cell.from({
+      ...output,
+      outPoint: { txHash, index },
+    });
+
+    // getCellLive miss for committed tx could mean spent OR indexer lag
+    // Verify by finding the spending transaction
+    // If indexer/RPC fails, the error propagates to the caller
+    const spendingInfo = await findSpendingTransaction(
+      client,
+      ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
+      cell.cellOutput.lock,
+    );
+
+    if (spendingInfo) {
+      // Found spending tx -> definitely spent
+      // Pass spendingInfo to avoid double lookup in decodeIntentionCell
+      return decodeIntentionCell(client, cell, "spent", spendingInfo);
+    } else {
+      // No spending tx found (empty result from successful lookup)
+      // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
+      // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
+      // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
+      return decodeIntentionCell(client, cell, "unknown");
     }
+  }
 
   // Unknown status or rejected
   return null;

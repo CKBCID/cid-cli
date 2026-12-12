@@ -129,7 +129,7 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, "0x" + "aa".repeat(32), 0);
+    const result = await getIntention(mockClient, mockConfig, "0x" + "aa".repeat(32), 0);
     
     expect(result).not.toBeNull();
     expect(result!.status).toBe("live");
@@ -190,7 +190,7 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, txHash, 0);
+    const result = await getIntention(mockClient, mockConfig, txHash, 0);
     
     expect(result).not.toBeNull();
     expect(result!.status).toBe("pending");
@@ -258,7 +258,7 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, txHash, 0);
+    const result = await getIntention(mockClient, mockConfig, txHash, 0);
     
     expect(result).not.toBeNull();
     // Returns "unknown" when no spending tx found (could be indexer lag)
@@ -325,7 +325,7 @@ describe("getIntention status detection", () => {
     } as unknown as ccc.Client;
     
     // Error should propagate, not return "unknown" or null
-    await expect(getIntention(mockClient, txHash, 0)).rejects.toThrow("Indexer connection failed");
+    await expect(getIntention(mockClient, mockConfig, txHash, 0)).rejects.toThrow("Indexer connection failed");
   });
 
   it("throws error when cell has malformed CID args", async () => {
@@ -374,7 +374,7 @@ describe("getIntention status detection", () => {
     } as unknown as ccc.Client;
     
     // Error should propagate (malformed CID args), not return null
-    await expect(getIntention(mockClient, txHash, 0)).rejects.toThrow();
+    await expect(getIntention(mockClient, mockConfig, txHash, 0)).rejects.toThrow();
   });
 
   it("throws error when isTimeoutReached RPC fails", async () => {
@@ -498,7 +498,7 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, "0x" + "dd".repeat(32), 0);
+    const result = await getIntention(mockClient, mockConfig, "0x" + "dd".repeat(32), 0);
     
     expect(result).toBeNull();
   });
@@ -523,9 +523,102 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, "0x" + "ee".repeat(32), 99);
+    const result = await getIntention(mockClient, mockConfig, "0x" + "ee".repeat(32), 99);
     
     expect(result).toBeNull();
+  });
+
+  it("returns null for a live non-CID lock (e.g. secp wallet cell)", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive(outPoint: { txHash: string; index: number }) {
+        return ccc.Cell.from({
+          outPoint,
+          cellOutput: {
+            capacity: 100_00000000n,
+            lock: ccc.Script.from({
+              codeHash: "0x" + "9b".repeat(32),
+              hashType: "type",
+              args: "0x" + "ab".repeat(20),
+            }),
+          },
+          outputData: "0x",
+        });
+      },
+    } as unknown as ccc.Client;
+
+    const result = await getIntention(mockClient, mockConfig, "0x" + "11".repeat(32), 0);
+    expect(result).toBeNull();
+  });
+
+  it("returns null for a pending/spent non-CID lock even if args look CID-shaped", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    const cidArgs = createCidArgs({
+      processTypeHash: new Uint8Array(32).fill(0x42),
+      userLock: {
+        codeHash: new Uint8Array(32).fill(0x11),
+        hashType: 1 as const,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payloadData: new Uint8Array([1, 2, 3]),
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    const txHash = "0x" + "22".repeat(32);
+
+    const mockTx = ccc.Transaction.from({
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            // Foreign lock with CID-shaped args
+            codeHash: "0x" + "99".repeat(32),
+            hashType: "type",
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+    });
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null;
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return { status: "pending", transaction: mockTx };
+        }
+        return null;
+      },
+    } as unknown as ccc.Client;
+
+    const result = await getIntention(mockClient, mockConfig, txHash, 0);
+    expect(result).toBeNull();
+  });
+
+  it("throws for a CID lock with malformed args (not null)", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive(outPoint: { txHash: string; index: number }) {
+        return ccc.Cell.from({
+          outPoint,
+          cellOutput: {
+            capacity: 100_00000000n,
+            lock: ccc.Script.from({
+              codeHash: mockConfig.cidLock.codeHash,
+              hashType: mockConfig.cidLock.hashType,
+              args: "0xdeadbeef",
+            }),
+          },
+          outputData: "0x",
+        });
+      },
+    } as unknown as ccc.Client;
+
+    await expect(
+      getIntention(mockClient, mockConfig, "0x" + "33".repeat(32), 0),
+    ).rejects.toThrow();
   });
 
   it("returns pending Intention when transaction status is sent", async () => {
@@ -582,7 +675,7 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, txHash, 0);
+    const result = await getIntention(mockClient, mockConfig, txHash, 0);
     
     expect(result).not.toBeNull();
     expect(result!.status).toBe("pending");
@@ -718,7 +811,7 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
     
-    const result = await getIntention(mockClient, txHash, 0);
+    const result = await getIntention(mockClient, mockConfig, txHash, 0);
     
     expect(result).not.toBeNull();
     expect(result!.status).toBe("spent");

@@ -6,6 +6,7 @@ import type {
   XUdtAsset,
 } from "./types.js";
 import {
+  assertXUdtAmount,
   encodeXUdtAmount,
   isStandardXUdt,
   occupiedCapacity,
@@ -13,6 +14,18 @@ import {
   toCkbScript,
   XUDT_CODE_HASH,
 } from "./utils.js";
+
+/** Placeholder outpoint hash used only for offline fee size estimation. */
+const PLACEHOLDER_TX_HASH = "0x" + "00".repeat(32);
+
+/** Length of a secp256k1_blake160 signature placed in the lock witness. */
+const SECP256K1_SIGNATURE_LENGTH = 65;
+
+/**
+ * Assumed number of pure-capacity funding inputs when estimating send cost offline.
+ * Using more than one avoids under-quoting wallets whose capacity is fragmented.
+ */
+const ESTIMATE_CAPACITY_INPUT_COUNT = 3;
 
 /**
  * Build the Intention output lock/type/data for the signer's user lock and
@@ -72,9 +85,7 @@ async function buildValidatedIntentionOutput(
 
   // 2. Validate xUDT if present
   if (xUdt) {
-    if (xUdt.amount === 0n) {
-      throw new Error("xUDT Intention amount must be nonzero");
-    }
+    assertXUdtAmount(xUdt.amount);
     const xudtScript = ccc.Script.from(xUdt.typeScript);
     if (!isStandardXUdt(xudtScript)) {
       throw new Error(
@@ -116,7 +127,7 @@ async function buildValidatedIntentionOutput(
  *
  * @param signer - CCC Signer instance
  * @param config - CID lock configuration
- * @param processTypeHash - Process state cell TYPE_ID script hash (32 bytes hex)
+ * @param processTypeHash - Script hash of the Process state cell's TYPE_ID type script (32 bytes hex)
  * @param payloadData - Opaque payload bytes (supplied by Process plugin)
  * @param intentionCapacity - Intention output capacity in shannons (must be > occupied)
  * @param xUdt - Optional xUDT asset (type script + amount)
@@ -217,23 +228,26 @@ export async function sendIntention(
 }
 
 /**
- * Estimate the total capacity needed for an Intention (output + fee).
+ * Estimate the total capacity needed for an Intention (output + fee + change).
  * Does not send a transaction; useful for balance checks.
  *
- * The occupied capacity is computed from the signer's user lock exactly as
- * `sendIntention` does (same helper), so the estimate accepts or rejects an
- * `intentionCapacity` exactly when `sendIntention` would for the same signer.
+ * Builds the same Intention output, CID/xUDT deps, and capacity rules as
+ * `sendIntention`, then sizes a completed-shaped transaction offline:
+ * funding inputs, optional xUDT change, a CKB change cell locked by the
+ * signer's user lock, and a secp256k1-sized lock witness. Payload size is
+ * reflected in the Intention lock args (and thus the fee). When `feeRate` is
+ * omitted, uses `signer.client.getFeeRate()` (RPC errors propagate).
  *
  * @param signer - CCC Signer instance (its recommended lock is the User Lock)
  * @param config - CID lock configuration
- * @param processTypeHash - Process state cell TYPE_ID script hash
+ * @param processTypeHash - Script hash of the Process state cell's TYPE_ID type script
  * @param payloadData - Opaque payload bytes
  * @param intentionCapacity - Desired Intention output capacity in shannons
  *   (CKB: must be strictly > occupied; xUDT: must be >= occupied)
  * @param xUdt - Optional xUDT asset
  * @param feeRate - Optional fee rate in shannons per KB (default: the network fee
  *   rate from `signer.client.getFeeRate()`, same source as `estimateTimeoutReclaimFee`)
- * @returns Estimated total capacity needed (Intention + fee + change dust)
+ * @returns Estimated total capacity needed (Intention + fee + change minimum)
  * @throws If the user lock is unsupported (data2), inputs are invalid, or
  *   `intentionCapacity` violates the occupied-capacity rule
  */
@@ -246,22 +260,82 @@ export async function estimateIntentionCost(
   xUdt?: XUdtAsset,
   feeRate?: bigint,
 ): Promise<bigint> {
+  const client = signer.client;
+
   // Same user lock, encoding, xUDT checks and capacity rules as sendIntention
-  await buildValidatedIntentionOutput(
-    signer,
-    config,
-    processTypeHash,
-    payloadData,
-    intentionCapacity,
-    xUdt,
+  const { intentionLock, intentionType, intentionData, userLockScript } =
+    await buildValidatedIntentionOutput(
+      signer,
+      config,
+      processTypeHash,
+      payloadData,
+      intentionCapacity,
+      xUdt,
+    );
+
+  const tx = ccc.Transaction.from({
+    outputs: [
+      {
+        lock: intentionLock,
+        type: intentionType,
+        capacity: intentionCapacity,
+      },
+    ],
+    outputsData: [intentionData],
+  });
+
+  tx.cellDeps.push(
+    ccc.CellDep.from({
+      outPoint: {
+        txHash: config.cidLockDep.outPoint.txHash,
+        index: config.cidLockDep.outPoint.index,
+      },
+      depType: config.cidLockDep.depType,
+    }),
   );
 
-  // Rough estimate: Intention + 2 inputs + 1 change + fee
-  // Actual tx size ~600-800 bytes. When feeRate is omitted, use the network fee
-  // rate from the signer's client (RPC errors propagate, no silent fallback).
-  const rate = feeRate ?? (await signer.client.getFeeRate());
-  const estimatedFee = (800n * rate) / 1000n;
-  const changeDust = 6_100_000_000n; // ~61 CKB typical secp cell minimum
+  if (xUdt) {
+    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+    // xUDT funding input + change output (same shape sendIntention may produce)
+    tx.addInput({
+      previousOutput: { txHash: PLACEHOLDER_TX_HASH, index: 0 },
+    });
+    const xudtType = ccc.Script.from(xUdt.typeScript);
+    const xudtChangeCap = occupiedCapacity(userLockScript, xudtType, 16);
+    tx.addOutput(
+      {
+        lock: userLockScript,
+        type: xudtType,
+        capacity: xudtChangeCap,
+      },
+      ccc.hexFrom(encodeXUdtAmount(xUdt.amount)),
+    );
+  }
 
-  return intentionCapacity + estimatedFee + changeDust;
+  // Assumed pure-capacity funding inputs (conservative count for fragmented wallets)
+  for (let i = 0; i < ESTIMATE_CAPACITY_INPUT_COUNT; i++) {
+    tx.addInput({
+      previousOutput: { txHash: PLACEHOLDER_TX_HASH, index: i + 10 },
+    });
+  }
+
+  // CKB change cell locked by the User Lock (actual occupied minimum for this lock)
+  const changeMin = occupiedCapacity(userLockScript, undefined, 0);
+  tx.addOutput({ lock: userLockScript, capacity: changeMin });
+
+  // One secp256k1 lock witness for the User Lock input group
+  while (tx.witnesses.length < tx.inputs.length) {
+    tx.witnesses.push("0x");
+  }
+  tx.setWitnessArgs(
+    0,
+    ccc.WitnessArgs.from({
+      lock: ccc.hexFrom(new Uint8Array(SECP256K1_SIGNATURE_LENGTH)),
+    }),
+  );
+
+  const rate = feeRate ?? (await client.getFeeRate());
+  const estimatedFee = tx.estimateFee(rate);
+
+  return intentionCapacity + estimatedFee + changeMin;
 }

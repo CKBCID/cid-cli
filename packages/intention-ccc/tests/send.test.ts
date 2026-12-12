@@ -26,6 +26,12 @@ function createMockSigner() {
     async getFeeRate() {
       return 1000n;
     },
+    async getKnownScript() {
+      return { cellDeps: [] };
+    },
+    async getCellDeps() {
+      return [];
+    },
   } as unknown as ccc.Client;
 
   const mockSigner = {
@@ -221,7 +227,39 @@ describe("sendIntention validation", () => {
 
     await expect(
       sendIntention(signer, mockConfig, processTypeHash, payload, 10_000_000_000n, xUdt),
-    ).rejects.toThrow("amount must be nonzero");
+    ).rejects.toThrow("xUDT amount out of range");
+  });
+
+  it("rejects xUDT amounts outside the unsigned 128-bit range", async () => {
+    const signer = createMockSigner();
+    const processTypeHash = "0x" + "42".repeat(32);
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    const typeScript = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x1234",
+    });
+
+    await expect(
+      sendIntention(signer, mockConfig, processTypeHash, payload, 300_000_000_000n, {
+        typeScript,
+        amount: -1n,
+      }),
+    ).rejects.toThrow("xUDT amount out of range");
+
+    await expect(
+      sendIntention(signer, mockConfig, processTypeHash, payload, 300_000_000_000n, {
+        typeScript,
+        amount: (1n << 128n) + 1n,
+      }),
+    ).rejects.toThrow("xUDT amount out of range");
+
+    await expect(
+      estimateIntentionCost(signer, mockConfig, processTypeHash, payload, 300_000_000_000n, {
+        typeScript,
+        amount: 1n << 128n,
+      }),
+    ).rejects.toThrow("xUDT amount out of range");
   });
 
   it("rejects xUDT with wrong code hash", async () => {
@@ -420,6 +458,12 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
       async getFeeRate() {
         return 1000n;
       },
+      async getKnownScript() {
+        return { cellDeps: [] };
+      },
+      async getCellDeps() {
+        return [];
+      },
     } as unknown as ccc.Client;
     return {
       client: mockClient,
@@ -556,6 +600,12 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
       async getFeeRate() {
         return 1000n;
       },
+      async getKnownScript() {
+        return { cellDeps: [] };
+      },
+      async getCellDeps() {
+        return [];
+      },
     } as unknown as ccc.Client;
     const signer = {
       client: mockClient,
@@ -586,7 +636,16 @@ describe("estimateIntentionCost fee rate", () => {
       return feeRate;
     });
     const signer = {
-      client: { addressPrefix: "ckt", getFeeRate } as unknown as ccc.Client,
+      client: {
+        addressPrefix: "ckt",
+        getFeeRate,
+        async getKnownScript() {
+          return { cellDeps: [] };
+        },
+        async getCellDeps() {
+          return [];
+        },
+      } as unknown as ccc.Client,
       async getRecommendedAddressObj() {
         return {
           script: ccc.Script.from({
@@ -612,8 +671,16 @@ describe("estimateIntentionCost fee rate", () => {
       signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n,
     );
     expect(omitted).toBe(explicit3000);
-    // (800 * 3000) / 1000 - (800 * 1000) / 1000 = 1600
-    expect(omitted - explicit1000).toBe(1600n);
+    expect(omitted).toBeGreaterThan(explicit1000);
+    // Same skeleton: only the fee term differs with rate
+    const userLock = (await signer.getRecommendedAddressObj()).script;
+    const changeMin = occupiedCapacity(userLock, undefined, 0);
+    const fee3000 = omitted - capacity - changeMin;
+    const fee1000 = explicit1000 - capacity - changeMin;
+    expect(fee1000).toBeGreaterThan(0n);
+    // Ceiling in estimateFee prevents an exact 3x, but fee must scale with rate
+    expect(fee3000).toBeGreaterThan(fee1000 * 2n);
+    expect(fee3000).toBeLessThanOrEqual(fee1000 * 3n + 2n);
   });
 
   it("does not query the client fee rate when feeRate is given", async () => {
@@ -627,5 +694,38 @@ describe("estimateIntentionCost fee rate", () => {
     await expect(
       estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity),
     ).rejects.toThrow("RPC unavailable");
+  });
+
+  it("scales with payload size (large payload increases the estimate)", async () => {
+    const { signer } = createSignerWithFeeRate(1000n);
+    // Large payloads inflate Intention lock args / occupied capacity; use ample CKB
+    const largeCapacity = 500_000_000_000n;
+    const small = await estimateIntentionCost(
+      signer, mockConfig, processTypeHash, new Uint8Array(4), largeCapacity, undefined, 1000n,
+    );
+    const large = await estimateIntentionCost(
+      signer, mockConfig, processTypeHash, new Uint8Array(2000), largeCapacity, undefined, 1000n,
+    );
+    expect(large).toBeGreaterThan(small);
+  });
+
+  it("includes xUDT change in the estimated size", async () => {
+    const { signer } = createSignerWithFeeRate(1000n);
+    const xUdt = {
+      typeScript: ccc.Script.from({
+        codeHash: XUDT_CODE_HASH,
+        hashType: "data1",
+        args: "0x" + "77".repeat(32),
+      }),
+      amount: 1000000n,
+    };
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    const ckbOnly = await estimateIntentionCost(
+      signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n,
+    );
+    const withXudt = await estimateIntentionCost(
+      signer, mockConfig, processTypeHash, payload, capacity, xUdt, 1000n,
+    );
+    expect(withXudt).toBeGreaterThan(ckbOnly);
   });
 });

@@ -31,6 +31,9 @@ export {
   isStandardXUdt,
   decodeXUdtAmount,
   encodeXUdtAmount,
+  assertXUdtAmount,
+  XUDT_AMOUNT_MIN,
+  XUDT_AMOUNT_MAX,
   TIMEOUT_BLOCKS,
   MAX_REFUND_FEE,
 } from "./utils.js";
@@ -46,6 +49,7 @@ export {
   findIntentionsByProcess,
   findIntentionsByUser,
   getIntention,
+  isCidIntentionLock,
   isTimeoutReached,
 } from "./query.js";
 

@@ -119,6 +119,27 @@ export function isStandardXUdt(typeScript: ccc.ScriptLike): boolean {
 }
 
 /**
+ * Minimum nonzero xUDT amount accepted when creating or encoding Intention amounts.
+ */
+export const XUDT_AMOUNT_MIN = 1n;
+
+/**
+ * Maximum xUDT amount (unsigned 128-bit).
+ */
+export const XUDT_AMOUNT_MAX = (1n << 128n) - 1n;
+
+/**
+ * Assert an xUDT amount is in the unsigned 128-bit nonzero range [1, 2^128 - 1].
+ */
+export function assertXUdtAmount(amount: bigint): void {
+  if (amount < XUDT_AMOUNT_MIN || amount > XUDT_AMOUNT_MAX) {
+    throw new Error(
+      `xUDT amount out of range: must satisfy ${XUDT_AMOUNT_MIN} <= amount <= 2^128-1, got ${amount}`,
+    );
+  }
+}
+
+/**
  * Decode xUDT amount from cell data (16-byte little-endian u128).
  */
 export function decodeXUdtAmount(data: Uint8Array): bigint {
@@ -134,8 +155,10 @@ export function decodeXUdtAmount(data: Uint8Array): bigint {
 
 /**
  * Encode xUDT amount to 16-byte little-endian u128.
+ * Requires `1 <= amount <= 2^128 - 1` (rejects 0, negatives, and values that would wrap).
  */
 export function encodeXUdtAmount(amount: bigint): Uint8Array {
+  assertXUdtAmount(amount);
   const data = new Uint8Array(16);
   let remaining = amount;
   for (let i = 0; i < 16; i++) {

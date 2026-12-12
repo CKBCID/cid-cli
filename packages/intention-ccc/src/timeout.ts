@@ -4,7 +4,13 @@ import type {
   IntentionCell,
   TimeoutReclaimResult,
 } from "./types.js";
-import { TIMEOUT_BLOCKS, fromCkbScript, isStandardXUdt, encodeXUdtAmount } from "./utils.js";
+import {
+  TIMEOUT_BLOCKS,
+  fromCkbScript,
+  isStandardXUdt,
+  encodeXUdtAmount,
+  occupiedCapacity,
+} from "./utils.js";
 
 /**
  * Options for timeout reclaim transaction.
@@ -107,17 +113,89 @@ export async function reclaimTimeout(
   }
   tx.headerDeps.push(judgeHeaderDep.hash);
 
-  // 7. Add fee inputs from signer (User Lock)
+  // 7. Ensure at least one fee input is locked by the exact embedded User Lock.
+  // CCC's secp256k1 signer can also collect AnyoneCanPay cells for the same key;
+  // timeout_burn requires the User Lock itself to appear in inputs.
+  await ensureEmbeddedUserLockInput(tx, client, userLock);
+
+  // 8. Add any additional fee inputs / change from the signer
   // The refund output has exact capacity, so fee must come from additional inputs
   await tx.completeInputsByCapacity(signer);
   await tx.completeFeeBy(signer, feeRate);
 
-  // 8. Sign and send
+  // 9. Re-check after coin selection (ACP-only selection must not strip the User Lock)
+  if (!(await transactionHasLockInput(tx, client, userLock))) {
+    throw new Error(
+      "Timeout reclaim transaction has no input locked by the Intention's User Lock. " +
+        "CCC may have selected only AnyoneCanPay (or other) cells for fees. " +
+        "Ensure the signer has a live capacity cell at the exact embedded User Lock.",
+    );
+  }
+
+  // 10. Sign and send
   const txHash = await signer.sendTransaction(tx);
 
   return {
     txHash,
   };
+}
+
+/**
+ * True if any transaction input is locked by `lock` (by script hash).
+ */
+async function transactionHasLockInput(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+  lock: ccc.Script,
+): Promise<boolean> {
+  const lockHash = lock.hash();
+  for (const input of tx.inputs) {
+    const cell = await input.getCell(client);
+    if (cell.cellOutput.lock.hash() === lockHash) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Ensure the transaction includes a live input locked by the exact embedded
+ * User Lock (not merely an AnyoneCanPay lock tied to the same key).
+ */
+async function ensureEmbeddedUserLockInput(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+  userLock: ccc.Script,
+): Promise<void> {
+  if (await transactionHasLockInput(tx, client, userLock)) {
+    return;
+  }
+
+  // Prefer a pure-capacity cell under the exact User Lock
+  for await (const cell of client.findCellsByLock(userLock, null, true)) {
+    if (cell.cellOutput.type) {
+      continue;
+    }
+    if (tx.inputs.some((input) => input.previousOutput.eq(cell.outPoint))) {
+      continue;
+    }
+    tx.addInput(cell);
+    return;
+  }
+
+  // Fall back to any cell locked by the User Lock
+  for await (const cell of client.findCellsByLock(userLock, null, true)) {
+    if (tx.inputs.some((input) => input.previousOutput.eq(cell.outPoint))) {
+      continue;
+    }
+    tx.addInput(cell);
+    return;
+  }
+
+  throw new Error(
+    "Timeout reclaim requires a live capacity cell locked by the Intention's User Lock " +
+      "(the exact embedded lock, not only AnyoneCanPay). None was found.",
+  );
 }
 
 /** Length of a secp256k1_blake160 signature placed in the lock witness. */
@@ -192,17 +270,25 @@ async function buildTimeoutReclaimSkeleton(
 }
 
 /**
+ * Assumed number of User Lock fee inputs when estimating reclaim fee offline.
+ * Using several inputs avoids under-quoting wallets whose capacity is fragmented
+ * across multiple cells (CCC coin selection may collect more than one).
+ */
+const ESTIMATE_FEE_INPUT_COUNT = 3;
+
+/**
  * Estimate the fee needed for a timeout reclaim transaction.
  * Does not send a transaction; useful for balance checks.
  *
  * The size is computed from the reclaim transaction shape that `reclaimTimeout`
  * builds, using the actual Intention cell: the User Lock
  * (including its args size) on the refund output, and the xUDT type script and
- * 16-byte amount data when present. On top of that skeleton it assumes the
- * typical completion by CCC: one fee input locked by the User Lock, one change
- * output locked by the User Lock, and a secp256k1-sized (65-byte) lock witness
- * for the User Lock input group.
- * More fee inputs, larger custom lock witnesses, or `extraCellDeps` make the real fee slightly higher.
+ * 16-byte amount data when present. On top of that skeleton it assumes a
+ * conservative CCC completion: several fee inputs locked by the User Lock
+ * (to cover fragmented wallets), one change output locked by the User Lock,
+ * and a secp256k1-sized (65-byte) lock witness for the User Lock input group.
+ * `extraCellDeps` are included in the estimated size, same as `reclaimTimeout`.
+ * Larger custom lock witnesses can still make the real fee slightly higher.
  *
  * @param client - CCC Client instance (used to resolve known script cell deps
  *   and, when `feeRate` is omitted, the network fee rate)
@@ -230,14 +316,17 @@ export async function estimateTimeoutReclaimFee(
   tx.headerDeps.push(PLACEHOLDER_TX_HASH, PLACEHOLDER_TX_HASH);
   const userLock = fromCkbScript(intentionCell.userLock);
 
-  // Assumed fee input locked by the User Lock
-  tx.inputs.push(
-    ccc.CellInput.from({
-      previousOutput: { txHash: PLACEHOLDER_TX_HASH, index: 1 },
-    }),
-  );
-  // Assumed change output locked by the User Lock
-  tx.addOutput({ lock: userLock, capacity: userLock.occupiedSize });
+  // Conservative: several fee inputs locked by the User Lock (fragmented wallets)
+  for (let i = 0; i < ESTIMATE_FEE_INPUT_COUNT; i++) {
+    tx.inputs.push(
+      ccc.CellInput.from({
+        previousOutput: { txHash: PLACEHOLDER_TX_HASH, index: i + 1 },
+      }),
+    );
+  }
+  // Assumed change output locked by the User Lock (actual occupied size)
+  const changeMin = occupiedCapacity(userLock, undefined, 0);
+  tx.addOutput({ lock: userLock, capacity: changeMin });
 
   // Witnesses: at least one per input. The Intention input (CID lock) needs no
   // signature witness; the User Lock input group carries a secp256k1 witness.

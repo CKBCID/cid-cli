@@ -15,6 +15,100 @@ import {
 } from "./utils.js";
 
 /**
+ * Public JSON-RPC requestor when `client` is a CCC `ClientJsonRpc` (or a test
+ * double exposing the same `requestor.request` surface). Used to read raw
+ * `get_transaction` replies — CCC's transformer drops rejected txs with a null
+ * body and `getTransaction` then falls back to a cached `"sent"` record.
+ */
+function getPublicJsonRpcRequestor(
+  client: ccc.Client,
+): { request: (method: string, params: unknown[]) => Promise<unknown> } | undefined {
+  const requestor = (client as ccc.ClientJsonRpc).requestor;
+  if (requestor && typeof requestor.request === "function") {
+    return requestor;
+  }
+  return undefined;
+}
+
+type CreatingTxResolution =
+  | { outcome: "absent" }
+  | { outcome: "non_collectable" }
+  | {
+      outcome: "present";
+      status: "sent" | "pending" | "proposed" | "committed";
+      response: ccc.ClientTransactionResponse;
+    };
+
+/**
+ * Resolve the creating transaction for an Intention outpoint.
+ *
+ * When CCC reports `"sent"` (local send-cache only), re-check via the public
+ * `client.requestor.request("get_transaction", …)` path so a node reply of
+ * `{ transaction: null, tx_status.status: "rejected" }` is not mistaken for
+ * still-pending. Clients without a requestor keep using `getTransaction` only.
+ */
+async function resolveCreatingTransaction(
+  client: ccc.Client,
+  txHash: string,
+): Promise<CreatingTxResolution> {
+  const response = await client.getTransaction(txHash);
+
+  if (response?.status === "sent") {
+    const requestor = getPublicJsonRpcRequestor(client);
+    if (requestor) {
+      const raw = (await requestor.request("get_transaction", [
+        ccc.hexFrom(txHash),
+      ])) as
+        | {
+            transaction: unknown | null;
+            tx_status?: { status?: string };
+          }
+        | null
+        | undefined;
+
+      if (raw != null) {
+        const rawStatus = raw.tx_status?.status;
+        if (rawStatus === "rejected" || rawStatus === "unknown") {
+          return { outcome: "non_collectable" };
+        }
+        if (
+          rawStatus === "pending" ||
+          rawStatus === "proposed" ||
+          rawStatus === "committed"
+        ) {
+          // Prefer a freshly parsed body when the node still has one
+          const noCache = await client.getTransactionNoCache(txHash);
+          if (noCache) {
+            return {
+              outcome: "present",
+              status: noCache.status as "pending" | "proposed" | "committed",
+              response: noCache,
+            };
+          }
+          // Keep cached body (send cache) but trust the node's status
+          return { outcome: "present", status: rawStatus, response };
+        }
+      }
+      // raw == null: node has not heard of the tx — local "sent" cache is still pending
+    }
+  }
+
+  if (!response) {
+    return { outcome: "absent" };
+  }
+  if (
+    response.status === "sent" ||
+    response.status === "pending" ||
+    response.status === "proposed" ||
+    response.status === "committed"
+  ) {
+    return { outcome: "present", status: response.status, response };
+  }
+  // CCC "rejected" / "unknown" / other (including rejected with a retained body)
+  return { outcome: "non_collectable" };
+}
+
+/**
  * Resolve discovery status for a cell yielded by `client.findCells`.
  *
  * CCC's client cache marks outputs of a just-sent transaction as usable before
@@ -27,26 +121,28 @@ import {
  * Note: CCC creating-tx status `"unknown"` is not IntentionStatus `"unknown"`
  * (the latter is only used by `getIntention` for committed + indexer-lag spend checks).
  *
- * RPC errors from `getTransaction` propagate.
+ * RPC errors from `getTransaction` / the public requestor propagate.
  */
 async function resolveDiscoveryStatus(
   client: ccc.Client,
   cell: ccc.Cell,
 ): Promise<IntentionStatus | null> {
-  const txWithStatus = await client.getTransaction(cell.outPoint.txHash);
-  if (!txWithStatus) {
+  const resolved = await resolveCreatingTransaction(client, cell.outPoint.txHash);
+  if (resolved.outcome === "absent") {
     // Indexer/live path without a resolvable creating tx
     return "live";
   }
-  const status = txWithStatus.status;
-  if (status === "sent" || status === "pending" || status === "proposed") {
+  if (resolved.outcome === "non_collectable") {
+    return null;
+  }
+  if (
+    resolved.status === "sent" ||
+    resolved.status === "pending" ||
+    resolved.status === "proposed"
+  ) {
     return "pending";
   }
-  if (status === "committed") {
-    return "live";
-  }
-  // CCC "rejected" / "unknown" / other non-collectable creating-tx status
-  return null;
+  return "live";
 }
 
 /**
@@ -80,6 +176,10 @@ export async function findIntentionsByProcess(
   processTypeHash: string,
   limit = 100,
 ): Promise<IntentionCell[]> {
+  if (limit <= 0) {
+    return [];
+  }
+
   const processTypeHashBytes = ccc.bytesFrom(toCccHex(processTypeHash));
   if (processTypeHashBytes.length !== 32) {
     throw new Error("processTypeHash must be 32 bytes");
@@ -146,6 +246,10 @@ export async function findIntentionsByUser(
   userLock: ccc.ScriptLike,
   limit = 1000,
 ): Promise<IntentionCell[]> {
+  if (limit <= 0) {
+    return [];
+  }
+
   const targetUserLock = ccc.Script.from(userLock);
   const targetUserLockHash = targetUserLock.hash();
 
@@ -231,6 +335,8 @@ export function isValidOutputIndex(index: number): boolean {
  * Distinguishes non-CID cells from malformed CID Intentions:
  * - Output not locked by the configured CID lock → returns `null` (not an Intention)
  * - Invalid output index (non-integer, negative, or u32 overflow) → returns `null`
+ * - Creating tx CCC-rejected / unknown (including rejected with a null body that CCC
+ *   would otherwise surface as cached `"sent"`) → returns `null`
  * - CID lock with malformed args → throws (recognized lock, invalid encoding)
  *
  * @param client - CCC Client instance
@@ -260,12 +366,13 @@ export async function getIntention(
     return decodeIntentionCell(client, liveCell, "live");
   }
 
-  // Not live - check if creating transaction exists and its status
-  const txWithStatus = await client.getTransaction(txHash);
-  if (!txWithStatus) {
-    // Transaction doesn't exist
+  // Not live — resolve creating-tx status (including rejected+null-body vs sent cache)
+  const resolved = await resolveCreatingTransaction(client, txHash);
+  if (resolved.outcome !== "present") {
     return null;
   }
+
+  const { status, response: txWithStatus } = resolved;
 
   // Check if the output index exists
   const output = txWithStatus.transaction.getOutput(index);
@@ -277,9 +384,6 @@ export async function getIntention(
   if (!isCidIntentionLock(output.cellOutput.lock, config)) {
     return null;
   }
-
-  // Check transaction status
-  const status = txWithStatus.status;
 
   // If transaction is sent, pending, or proposed, cell is pending (not yet committed)
   // CCC waitTransaction treats "sent" like "pending"
@@ -320,7 +424,6 @@ export async function getIntention(
     }
   }
 
-  // CCC creating-tx status "rejected" / "unknown" / other non-collectable
   return null;
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ccc } from "@ckb-ccc/core";
+import { createCidArgs, encodeCidArgs } from "@ckb-cid/intention";
 import {
   findIntentionsByProcess,
   findIntentionsByUser,
@@ -166,6 +167,97 @@ describe("findIntentionsByProcess search mode", () => {
     expect(
       await getIntention(getClient, mockConfig, cell.outPoint.txHash, 0),
     ).toBeNull();
+  });
+
+  it("omits rejected creating txs when RPC returns a null transaction body (CCC sent-cache fallback)", async () => {
+    // CKB get_transaction for rejected often has transaction: null. CCC 1.24.0 then
+    // treats the reply as not found and falls back to a cached "sent" record.
+    const cell = createMockCell(4);
+    const cachedSent = {
+      status: "sent" as const,
+      transaction: ccc.Transaction.from({
+        outputs: [
+          {
+            lock: cell.cellOutput.lock,
+            capacity: cell.cellOutput.capacity,
+          },
+        ],
+        outputsData: [cell.outputData ?? "0x"],
+      }),
+    };
+    let rawStatusCalls = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      // Public ClientJsonRpc surface — not a private CCC internal
+      requestor: {
+        async request(method: string, params: unknown[]) {
+          expect(method).toBe("get_transaction");
+          expect(params[0]).toBe(cell.outPoint.txHash);
+          rawStatusCalls++;
+          return {
+            transaction: null,
+            tx_status: { status: "rejected", reason: "Resolve(OutOfOrder)" },
+          };
+        },
+      },
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return cachedSent;
+      },
+      async getTransactionNoCache() {
+        return undefined;
+      },
+      async getCellLive() {
+        return null;
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    expect(
+      await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10),
+    ).toEqual([]);
+    expect(rawStatusCalls).toBeGreaterThan(0);
+
+    rawStatusCalls = 0;
+    expect(
+      await getIntention(mockClient, mockConfig, cell.outPoint.txHash, 0),
+    ).toBeNull();
+    expect(rawStatusCalls).toBeGreaterThan(0);
+  });
+
+  it("returns an empty array when limit is <= 0", async () => {
+    const cell = createMockCell(5);
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    expect(
+      await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 0),
+    ).toEqual([]);
+    expect(
+      await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, -1),
+    ).toEqual([]);
+
+    const userLock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    expect(await findIntentionsByUser(mockClient, mockConfig, userLock, 0)).toEqual(
+      [],
+    );
+    expect(await findIntentionsByUser(mockClient, mockConfig, userLock, -1)).toEqual(
+      [],
+    );
   });
 });
 
@@ -1031,9 +1123,6 @@ describe("getIntention status detection", () => {
 });
 
 function createMockCell(index: number): ccc.Cell {
-  // Import needed to create valid CID args
-  const { createCidArgs, encodeCidArgs } = require("@ckb-cid/intention");
-  
   const processTypeHash = new Uint8Array(32);
   processTypeHash[31] = 0x42;
   

@@ -47,7 +47,7 @@ For mainnet or custom deployments, provide your own `cidLock` configuration with
 
 ## Intention Status Semantics
 
-The `getIntention` function returns an `IntentionCell` with a `status` field that indicates the Intention's lifecycle state. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) uses the same creating-tx rules for collectable cells and therefore returns IntentionStatus `"live"` or `"pending"` (not IntentionStatus `"spent"` / `"unknown"`, which require a per-outpoint live-cell miss). Creating transactions with CCC status `"rejected"`, `"unknown"`, or any other non-collectable value are omitted from discovery — the same cases where `getIntention` returns `null`. (CCC's creating-tx status `"unknown"` is not IntentionStatus `"unknown"`.)
+The `getIntention` function returns an `IntentionCell` with a `status` field that indicates the Intention's lifecycle state. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) uses the same creating-tx rules for collectable cells and therefore returns IntentionStatus `"live"` or `"pending"` (not IntentionStatus `"spent"` / `"unknown"`, which require a per-outpoint live-cell miss). Creating transactions with CCC status `"rejected"`, `"unknown"`, or any other non-collectable value are omitted from discovery — the same cases where `getIntention` returns `null`. (CCC's creating-tx status `"unknown"` is not IntentionStatus `"unknown"`.) When CCC's cached `"sent"` record would hide a node `rejected` reply that has a null transaction body, discovery/`getIntention` re-check via the public `ClientJsonRpc.requestor.request("get_transaction", …)` path.
 
 | Status | Meaning | Conditions |
 |--------|---------|------------|

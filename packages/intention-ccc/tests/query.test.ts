@@ -51,17 +51,25 @@ describe("findIntentionsByProcess search mode", () => {
 
   it("respects limit parameter", async () => {
     let cellCount = 0;
+    const cells = Array.from({ length: 100 }, (_, i) => createMockCell(i));
     const mockClient = {
       addressPrefix: "ckt",
       async *findCells() {
         // Yield more cells than limit
-        for (let i = 0; i < 100; i++) {
+        for (const cell of cells) {
           cellCount++;
-          yield createMockCell(i);
+          yield cell;
         }
       },
       async getTransaction() {
         return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
+      async getCellLive(outPoint: { txHash: string; index: number | bigint }) {
+        return cells.find(
+          (c) =>
+            c.outPoint.txHash === outPoint.txHash &&
+            Number(c.outPoint.index) === Number(outPoint.index),
+        );
       },
     } as unknown as ccc.Client;
 
@@ -87,6 +95,9 @@ describe("findIntentionsByProcess search mode", () => {
           transaction: ccc.Transaction.from({}),
         };
       },
+      async getCellLive() {
+        throw new Error("pending discoveries must not require getCellLive");
+      },
     } as unknown as ccc.Client;
 
     const processTypeHash = "0x" + "00".repeat(31) + "42";
@@ -108,12 +119,211 @@ describe("findIntentionsByProcess search mode", () => {
           transaction: ccc.Transaction.from({}),
         };
       },
+      async getCellLive() {
+        return cell;
+      },
     } as unknown as ccc.Client;
 
     const processTypeHash = "0x" + "00".repeat(31) + "42";
     const result = await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10);
     expect(result).toHaveLength(1);
     expect(result[0]!.status).toBe("live");
+  });
+
+  it("omits cached cells that getCellLive shows are no longer live", async () => {
+    // CCC findCells yields the client cache first; a spent Intention can still appear there.
+    const cell = createMockCell(6);
+    let liveChecks = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
+      async getCellLive(outPoint: { txHash: string }) {
+        liveChecks++;
+        expect(outPoint.txHash).toBe(cell.outPoint.txHash);
+        return undefined; // spent / missing on node
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    expect(
+      await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10),
+    ).toEqual([]);
+    expect(liveChecks).toBe(1);
+
+    const userLock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    liveChecks = 0;
+    expect(await findIntentionsByUser(mockClient, mockConfig, userLock, 10)).toEqual(
+      [],
+    );
+    expect(liveChecks).toBe(1);
+  });
+
+  it("propagates getCellLive RPC errors instead of treating them as spent", async () => {
+    const cell = createMockCell(7);
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
+      async getCellLive() {
+        throw new Error("RPC connection failed");
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    await expect(
+      findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10),
+    ).rejects.toThrow("RPC connection failed");
+  });
+
+  it("uses raw RPC status without a third NoCache lookup when cached status is sent", async () => {
+    // Avoid getTransactionNoCache after raw: a concurrent reject there previously
+    // made discovery report live while getIntention returned null (or both pending
+    // when the third reply had a null body).
+    const cell = createMockCell(8);
+    const cachedSent = {
+      status: "sent" as const,
+      transaction: ccc.Transaction.from({
+        outputs: [
+          {
+            lock: cell.cellOutput.lock,
+            capacity: cell.cellOutput.capacity,
+          },
+        ],
+        outputsData: [cell.outputData ?? "0x"],
+      }),
+    };
+    let noCacheCalls = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      requestor: {
+        async request() {
+          return {
+            transaction: { version: "0x0" },
+            tx_status: { status: "committed" },
+          };
+        },
+      },
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return cachedSent;
+      },
+      async getTransactionNoCache() {
+        noCacheCalls++;
+        // Would disagree with raw if consulted — must not be used
+        return {
+          status: "rejected",
+          transaction: cachedSent.transaction,
+          reason: "Verification(Unknown)",
+        };
+      },
+      async getCellLive() {
+        return cell;
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    const discovered = await findIntentionsByProcess(
+      mockClient,
+      mockConfig,
+      processTypeHash,
+      10,
+    );
+    expect(noCacheCalls).toBe(0);
+    expect(discovered).toHaveLength(1);
+    expect(discovered[0]!.status).toBe("live");
+
+    noCacheCalls = 0;
+    const intention = await getIntention(
+      mockClient,
+      mockConfig,
+      cell.outPoint.txHash,
+      0,
+    );
+    expect(noCacheCalls).toBe(0);
+    expect(intention).not.toBeNull();
+    expect(intention!.status).toBe("live");
+  });
+
+  it("keeps discovery and getIntention aligned when raw flips from committed-shaped to rejected", async () => {
+    const cell = createMockCell(9);
+    const cachedSent = {
+      status: "sent" as const,
+      transaction: ccc.Transaction.from({
+        outputs: [
+          {
+            lock: cell.cellOutput.lock,
+            capacity: cell.cellOutput.capacity,
+          },
+        ],
+        outputsData: [cell.outputData ?? "0x"],
+      }),
+    };
+    let rawPhase: "committed" | "rejected" = "committed";
+    const mockClient = {
+      addressPrefix: "ckt",
+      requestor: {
+        async request() {
+          if (rawPhase === "committed") {
+            return {
+              transaction: { version: "0x0" },
+              tx_status: { status: "committed" },
+            };
+          }
+          return {
+            transaction: null,
+            tx_status: { status: "rejected", reason: "Resolve(OutOfOrder)" },
+          };
+        },
+      },
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return cachedSent;
+      },
+      async getTransactionNoCache() {
+        throw new Error("must not call getTransactionNoCache after raw re-check");
+      },
+      async getCellLive() {
+        // Rejected creating txs are not live on the node
+        if (rawPhase === "rejected") return undefined;
+        return cell;
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    // First lookup: raw committed → live / live
+    expect(
+      (await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10))[0]
+        ?.status,
+    ).toBe("live");
+    expect(
+      (await getIntention(mockClient, mockConfig, cell.outPoint.txHash, 0))?.status,
+    ).toBe("live");
+
+    // Status changed between callers: raw now rejected → both omit / null
+    rawPhase = "rejected";
+    expect(
+      await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10),
+    ).toEqual([]);
+    expect(
+      await getIntention(mockClient, mockConfig, cell.outPoint.txHash, 0),
+    ).toBeNull();
   });
 
   it("omits cells whose creating tx was rejected (matches getIntention null)", async () => {
@@ -320,6 +530,9 @@ describe("findIntentionsByUser search mode", () => {
       },
       async getTransaction() {
         return { status: "pending", transaction: ccc.Transaction.from({}) };
+      },
+      async getCellLive() {
+        throw new Error("pending discoveries must not require getCellLive");
       },
     } as unknown as ccc.Client;
 
@@ -721,6 +934,9 @@ describe("getIntention status detection", () => {
       },
       async getTransaction() {
         return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
+      async getCellLive() {
+        return mockCell;
       },
     } as unknown as ccc.Client;
 

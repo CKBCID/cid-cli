@@ -11,7 +11,7 @@ CCC-based SDK for CID (Common Intention Dispatch) Intention sending and receivin
 - ✅ **TypeScript**: Full type definitions included
 - ✅ **Independent**: No CLI dependencies, importable by any project
 
-**Requirements**: Query functions (`findIntentionsByProcess`, `findIntentionsByUser`, `getIntention`) and settlement status detection require a CKB RPC node with indexer support (e.g., CKB-Indexer or Mercury). The settlement classification uses `client.findTransactions` to detect spending transactions. Indexer/RPC failures will throw errors (callers should handle network errors); indexer lag (empty result from successful lookup) returns IntentionStatus `"unknown"`. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) resolves each cell's creating-tx status the same way as `getIntention` for collectable cells (`"live"` or `"pending"`), so Intentions still in the mempool / CCC client send cache are not mislabeled as live. Creating transactions whose CCC status is `"rejected"`, `"unknown"`, or any other non-collectable value are skipped (consistent with `getIntention` → `null`).
+**Requirements**: Query functions (`findIntentionsByProcess`, `findIntentionsByUser`, `getIntention`) and settlement status detection require a CKB RPC node with indexer support (e.g., CKB-Indexer or Mercury). The settlement classification uses `client.findTransactions` to detect spending transactions. Indexer/RPC failures will throw errors (callers should handle network errors); indexer lag (empty result from successful lookup) returns IntentionStatus `"unknown"`. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) resolves each cell's creating-tx status the same way as `getIntention` for collectable cells (`"live"` or `"pending"`), so Intentions still in the mempool / CCC client send cache are not mislabeled as live. Creating transactions whose CCC status is `"rejected"`, `"unknown"`, or any other non-collectable value are skipped (consistent with `getIntention` → `null`). Candidates that would be `"live"` are confirmed with `getCellLive` so a spent output still sitting in the CCC client cache is not returned.
 
 ## Installation
 
@@ -253,7 +253,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 
 ### Query Functions
 
-- `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is IntentionStatus `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); creating txs with CCC status `"rejected"`, `"unknown"`, or other non-collectable values are omitted.
+- `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is IntentionStatus `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); creating txs with CCC status `"rejected"`, `"unknown"`, or other non-collectable values are omitted. `"live"` candidates are confirmed with `getCellLive` so spent CCC-cache entries are skipped.
 - `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock (same status rules as `findIntentionsByProcess`).
 - `getIntention(client, config, txHash, index)`: Get a specific Intention cell. Returns `null` for non-CID locks, invalid output indexes, or non-collectable creating-tx CCC statuses (`"rejected"`, `"unknown"`, etc.); throws on malformed CID args.
 - `isTimeoutReached(client, intentionCell)`: Check if timeout has been reached

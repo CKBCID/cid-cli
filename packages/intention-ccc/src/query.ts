@@ -76,16 +76,10 @@ async function resolveCreatingTransaction(
           rawStatus === "proposed" ||
           rawStatus === "committed"
         ) {
-          // Prefer a freshly parsed body when the node still has one
-          const noCache = await client.getTransactionNoCache(txHash);
-          if (noCache) {
-            return {
-              outcome: "present",
-              status: noCache.status as "pending" | "proposed" | "committed",
-              response: noCache,
-            };
-          }
-          // Keep cached body (send cache) but trust the node's status
+          // Trust the raw RPC status and keep the cached body (creating-tx outputs
+          // are immutable). Do not call getTransactionNoCache here: a concurrent
+          // reject can return rejected (with or without a body) and disagree with
+          // raw, which previously made discovery/"getIntention" diverge.
           return { outcome: "present", status: rawStatus, response };
         }
       }
@@ -146,14 +140,43 @@ async function resolveDiscoveryStatus(
 }
 
 /**
+ * For IntentionStatus `"live"`, confirm the outpoint is still unspent via
+ * `getCellLive`. CCC `findCells` yields the client cache first, so a locally
+ * cached output that was spent elsewhere can otherwise be reported as live.
+ * Returns the live cell (prefer on-chain data) or `null` to skip. RPC errors
+ * from `getCellLive` propagate — they are not treated as a missing cell.
+ * Pending discoveries are returned unchanged (not yet chain-live).
+ */
+async function confirmDiscoveryCell(
+  client: ccc.Client,
+  cell: ccc.Cell,
+  status: IntentionStatus,
+): Promise<ccc.Cell | null> {
+  if (status !== "live") {
+    return cell;
+  }
+  const live = await client.getCellLive(cell.outPoint, true);
+  if (!live) {
+    return null;
+  }
+  // Prefer the on-chain cell when it includes a lock; otherwise keep the
+  // findCells cell (callers/tests may return a bare confirmation object).
+  if (live.cellOutput?.lock) {
+    return live;
+  }
+  return cell;
+}
+
+/**
  * Find Intention cells by Process type hash.
  *
  * Status is resolved the same way as `getIntention` for collectable cells:
  * recently sent (still uncommitted) Intentions from the CCC client cache are
  * reported as IntentionStatus `"pending"`; CCC-`committed` collectable cells
- * are `"live"`. Creating transactions with CCC status `"rejected"`, `"unknown"`,
- * or otherwise non-collectable are omitted, matching `getIntention` returning
- * null for those outpoints.
+ * are `"live"` only after `getCellLive` confirms the outpoint is still unspent
+ * (CCC `findCells` can yield spent cache entries). Creating transactions with
+ * CCC status `"rejected"`, `"unknown"`, or otherwise non-collectable are omitted,
+ * matching `getIntention` returning null for those outpoints.
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
@@ -203,13 +226,17 @@ export async function findIntentionsByProcess(
     },
     "asc",
   )) {
-    // Status lookup errors (RPC) propagate; only decode failures / rejects are skipped
+    // Status / liveness lookup errors (RPC) propagate; only decode failures / rejects are skipped
     const status = await resolveDiscoveryStatus(client, cell);
     if (status === null) {
       continue;
     }
+    const liveCell = await confirmDiscoveryCell(client, cell, status);
+    if (!liveCell) {
+      continue;
+    }
     try {
-      const intention = await decodeIntentionCell(client, cell, status);
+      const intention = await decodeIntentionCell(client, liveCell, status);
       decoded.push(intention);
       
       // Stop once we have enough valid results
@@ -219,7 +246,7 @@ export async function findIntentionsByProcess(
     } catch (error) {
       // Skip malformed cells (invalid CID entry molecule encoding)
       // decodeIntentionCell only throws on malformed data, not network errors
-      // Network errors would propagate from findCells / getTransaction
+      // Network errors would propagate from findCells / getTransaction / getCellLive
       continue;
     }
   }
@@ -272,21 +299,25 @@ export async function findIntentionsByUser(
     },
     "asc",
   )) {
-    // Status lookup errors (RPC) propagate; only decode failures / rejects are skipped
+    // Status / liveness lookup errors (RPC) propagate; only decode failures / rejects are skipped
     const status = await resolveDiscoveryStatus(client, cell);
     if (status === null) {
+      continue;
+    }
+    const liveCell = await confirmDiscoveryCell(client, cell, status);
+    if (!liveCell) {
       continue;
     }
     let decoded: IntentionCell;
     let embeddedUserLock: ccc.Script;
     try {
-      decoded = await decodeIntentionCell(client, cell, status);
+      decoded = await decodeIntentionCell(client, liveCell, status);
       // fromCkbScript can throw on unsupported hashType - treat as malformed cell
       embeddedUserLock = fromCkbScript(decoded.userLock);
     } catch (error) {
       // Skip malformed cells (invalid CID entry molecule encoding or unsupported hashType)
       // decodeIntentionCell only throws on malformed data, not network errors
-      // Network errors would propagate from findCells / getTransaction
+      // Network errors would propagate from findCells / getTransaction / getCellLive
       continue;
     }
     

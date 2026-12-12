@@ -467,6 +467,10 @@ describe("Classification edge cases", () => {
         async getTransaction() {
           return { status: "committed", blockNumber: 1000n };
         },
+        async getCellLive() {
+          // Bare confirmation: outpoint is still live (decode uses findCells cell)
+          return { live: true };
+        },
       } as unknown as ccc.Client;
 
       const results = await findIntentionsByProcess(
@@ -559,6 +563,10 @@ describe("Classification edge cases", () => {
         async getTransaction() {
           return { status: "committed", blockNumber: 1000n };
         },
+        async getCellLive() {
+          // Bare confirmation: outpoint is still live (decode uses findCells cell)
+          return { live: true };
+        },
       } as unknown as ccc.Client;
 
       const results = await findIntentionsByUser(
@@ -631,6 +639,10 @@ describe("Classification edge cases", () => {
         },
         async getTransaction() {
           return { status: "committed", blockNumber: 1000n };
+        },
+        async getCellLive() {
+          // Bare confirmation: outpoint is still live (decode uses findCells cell)
+          return { live: true };
         },
       } as unknown as ccc.Client;
 
@@ -747,6 +759,10 @@ describe("Classification edge cases", () => {
         },
         async getTransaction() {
           return { status: "committed", blockNumber: 1000n };
+        },
+        async getCellLive() {
+          // Bare confirmation: outpoint is still live (decode uses findCells cell)
+          return { live: true };
         },
       } as unknown as ccc.Client;
 

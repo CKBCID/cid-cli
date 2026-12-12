@@ -1,5 +1,5 @@
 import { ccc } from "@ckb-ccc/core";
-import { getCommittedCreatingPackHeight } from "./creatingTx.js";
+import { getCommittedCreatingConfirmation } from "./creatingTx.js";
 import type {
   CidConfig,
   IntentionCell,
@@ -83,15 +83,16 @@ export async function reclaimTimeout(
     throw new Error("Intention cell has no outPoint");
   }
 
-  const packHeight = await getCommittedCreatingPackHeight(
+  const confirmation = await getCommittedCreatingConfirmation(
     client,
     intentionCell.outPoint.txHash,
   );
-  if (packHeight === null) {
+  if (confirmation === null) {
     throw new Error(
       "Intention creating transaction is not committed (missing, rejected, unknown, or unconfirmed after reorg)",
     );
   }
+  const { packHeight, packBlockHash } = confirmation;
 
   const tipHeader = await client.getTipHeader();
   const judgeHeight = tipHeader.number;
@@ -113,20 +114,25 @@ export async function reclaimTimeout(
     extraCellDeps,
   );
 
-  // Add header deps for timeout verification
-  // Pack header: block that confirmed the Intention (load_header(0, Source::GroupInput))
-  const packHeaderDep = await client.getHeaderByNumber(packHeight);
-  if (!packHeaderDep) {
-    throw new Error(`Pack header not found for block ${packHeight}`);
+  // Pack header: block that currently confirms the Intention
+  // Prefer raw tx_status.block_hash — CCC caches headers by height, so a
+  // height-keyed lookup can return an orphaned pre-reorg header at the same
+  // number. Fall back to getHeaderByNumberNoCache when the hash is unknown.
+  if (packBlockHash) {
+    tx.headerDeps.push(packBlockHash);
+  } else {
+    const packHeaderDep = await client.getHeaderByNumberNoCache(packHeight);
+    if (!packHeaderDep) {
+      throw new Error(`Pack header not found for block ${packHeight}`);
+    }
+    tx.headerDeps.push(packHeaderDep.hash);
   }
-  tx.headerDeps.push(packHeaderDep.hash);
 
-  // Judge header: newest header (max of header deps)
-  const judgeHeaderDep = await client.getHeaderByNumber(judgeHeight);
-  if (!judgeHeaderDep) {
-    throw new Error(`Judge header not found for block ${judgeHeight}`);
+  // Judge header: use the tip we already fetched (avoid height-keyed cache)
+  if (!tipHeader.hash) {
+    throw new Error(`Judge header hash missing for tip block ${judgeHeight}`);
   }
-  tx.headerDeps.push(judgeHeaderDep.hash);
+  tx.headerDeps.push(tipHeader.hash);
 
   await completeTimeoutReclaimFee(tx, signer, userLock, feeRate);
 

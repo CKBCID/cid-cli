@@ -215,13 +215,19 @@ describe("Real transaction assembly", () => {
             };
           },
           async getTipHeader() {
-            return { number: judgeHeight };
+            return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
           },
           async getHeaderByNumber(height: bigint) {
             if (height === packHeight) {
               return { number: packHeight, hash: "0x" + "aa".repeat(32) };
             } else if (height === judgeHeight) {
               return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
+            }
+            return undefined;
+          },
+          async getHeaderByNumberNoCache(height: bigint) {
+            if (height === packHeight) {
+              return { number: packHeight, hash: "0x" + "aa".repeat(32) };
             }
             return undefined;
           },
@@ -309,13 +315,19 @@ describe("Real transaction assembly", () => {
             };
           },
           async getTipHeader() {
-            return { number: judgeHeight };
+            return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
           },
           async getHeaderByNumber(height: bigint) {
             if (height === packHeight) {
               return { number: packHeight, hash: "0x" + "aa".repeat(32) };
             } else if (height === judgeHeight) {
               return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
+            }
+            return undefined;
+          },
+          async getHeaderByNumberNoCache(height: bigint) {
+            if (height === packHeight) {
+              return { number: packHeight, hash: "0x" + "aa".repeat(32) };
             }
             return undefined;
           },
@@ -403,13 +415,19 @@ describe("Real transaction assembly", () => {
             };
           },
           async getTipHeader() {
-            return { number: judgeHeight };
+            return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
           },
           async getHeaderByNumber(height: bigint) {
             if (height === packHeight) {
               return { number: packHeight, hash: "0x" + "aa".repeat(32) };
             } else if (height === judgeHeight) {
               return { number: judgeHeight, hash: "0x" + "ff".repeat(32) };
+            }
+            return undefined;
+          },
+          async getHeaderByNumberNoCache(height: bigint) {
+            if (height === packHeight) {
+              return { number: packHeight, hash: "0x" + "aa".repeat(32) };
             }
             return undefined;
           },

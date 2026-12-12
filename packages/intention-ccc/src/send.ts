@@ -11,11 +11,13 @@ import {
 } from "./liveSigner.js";
 import {
   assertXUdtAmount,
+  decodeXUdtAmount,
   encodeXUdtAmount,
   isStandardXUdt,
   occupiedCapacity,
   toCccHex,
   toCkbScript,
+  XUDT_AMOUNT_MAX,
   XUDT_CODE_HASH,
 } from "./utils.js";
 
@@ -172,17 +174,22 @@ async function buildCompletedIntentionTx(
   // Skip spent CCC-cache cells for both UDT and capacity collection.
   const fundingSigner = signerSkippingSpentCells(signer);
   if (xUdt) {
-    await tx.completeInputsByUdt(fundingSigner, xUdt.typeScript, 0n);
+    const xUdtType = ccc.Script.from(xUdt.typeScript);
+    await tx.completeInputsByUdt(fundingSigner, xUdtType, 0n);
 
-    const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdt.typeScript);
-    const outputsUdtBalance = tx.getOutputsUdtBalance(xUdt.typeScript);
+    // CCC may collect more UDT cells than needed (e.g. max u128 + a small cell).
+    // Drop surplus UDT inputs so change fits in 16-byte little-endian encoding.
+    await trimUdtInputsForEncodableChange(tx, client, xUdtType);
+
+    const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdtType);
+    const outputsUdtBalance = tx.getOutputsUdtBalance(xUdtType);
     const udtBalanceDiff = inputsUdtBalance - outputsUdtBalance;
 
     if (udtBalanceDiff > 0n) {
       tx.addOutput(
         {
           lock: userLockScript,
-          type: ccc.Script.from(xUdt.typeScript),
+          type: xUdtType,
         },
         ccc.numLeToBytes(udtBalanceDiff, 16),
       );
@@ -194,6 +201,64 @@ async function buildCompletedIntentionTx(
   await requireAllInputsLive(tx, client, "Intention send");
 
   return tx;
+}
+
+/**
+ * After `completeInputsByUdt`, drop surplus typed inputs when the change would
+ * exceed u128 (`2^128 - 1`) and therefore fail `numLeToBytes(..., 16)`. Keep a
+ * covering subset so remaining inputs still fund the Intention amount and the
+ * resulting change fits. If no such subset exists, leave inputs unchanged so
+ * the subsequent encode throws the overflow error.
+ */
+async function trimUdtInputsForEncodableChange(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+  type: ccc.Script,
+): Promise<void> {
+  const needed = tx.getOutputsUdtBalance(type);
+  const udtInputs: { index: number; amount: bigint }[] = [];
+  for (let i = 0; i < tx.inputs.length; i++) {
+    const cell = await tx.inputs[i]!.getCell(client);
+    if (!cell.cellOutput.type?.eq(type)) {
+      continue;
+    }
+    udtInputs.push({
+      index: i,
+      amount: decodeXUdtAmount(ccc.bytesFrom(cell.outputData ?? "0x")),
+    });
+  }
+
+  let sum = udtInputs.reduce((acc, u) => acc + u.amount, 0n);
+  if (sum < needed) {
+    return;
+  }
+  if (sum - needed <= XUDT_AMOUNT_MAX) {
+    return;
+  }
+
+  const remaining = [...udtInputs];
+  const dropIndexes: number[] = [];
+  while (sum - needed > XUDT_AMOUNT_MAX) {
+    const removable = remaining.filter((u) => sum - u.amount >= needed);
+    if (removable.length === 0) {
+      // Cannot cover `needed` with change <= u128 — leave for encode to fail
+      return;
+    }
+    // Drop the smallest surplus cell first (keeps a large covering cell when possible)
+    removable.sort((a, b) => (a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0));
+    const drop = removable[0]!;
+    dropIndexes.push(drop.index);
+    const idx = remaining.findIndex((u) => u.index === drop.index);
+    remaining.splice(idx, 1);
+    sum -= drop.amount;
+  }
+
+  // Remove from highest index so earlier indexes stay valid; leave witnesses alone
+  // (fee path has not prepared witnesses yet; lock-group witness alignment is unchanged).
+  dropIndexes.sort((a, b) => b - a);
+  for (const i of dropIndexes) {
+    tx.inputs.splice(i, 1);
+  }
 }
 
 /**

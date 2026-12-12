@@ -123,6 +123,13 @@ function attachReclaimCellMocks(
       yield cell;
     }
   };
+  // reclaimTimeout prefers getHeaderByNumberNoCache for pack headers
+  if (
+    typeof client.getHeaderByNumber === "function" &&
+    typeof client.getHeaderByNumberNoCache !== "function"
+  ) {
+    client.getHeaderByNumberNoCache = client.getHeaderByNumber;
+  }
   return client;
 }
 
@@ -178,6 +185,15 @@ describe("reclaimTimeout header deps", () => {
             return {
               number: judgeHeight,
               hash: "0x" + "ff".repeat(32),
+            } as ccc.ClientBlockHeader;
+          }
+          return undefined;
+        },
+        async getHeaderByNumberNoCache(height: bigint) {
+          if (height === packHeight) {
+            return {
+              number: packHeight,
+              hash: "0x" + "aa".repeat(32),
             } as ccc.ClientBlockHeader;
           }
           return undefined;
@@ -1312,6 +1328,11 @@ describe("estimateTimeoutReclaimFee", () => {
   }
 
   function reclaimHeaderMocks(packHeight = 1000n, judgeHeight = 12000n) {
+    const headerByNumber = async (height: bigint) =>
+      ({
+        number: height,
+        hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+      }) as ccc.ClientBlockHeader;
     return {
       async getTransaction() {
         return {
@@ -1326,12 +1347,8 @@ describe("estimateTimeoutReclaimFee", () => {
           hash: "0x" + "ff".repeat(32),
         } as ccc.ClientBlockHeader;
       },
-      async getHeaderByNumber(height: bigint) {
-        return {
-          number: height,
-          hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
-        } as ccc.ClientBlockHeader;
-      },
+      getHeaderByNumber: headerByNumber,
+      getHeaderByNumberNoCache: headerByNumber,
     };
   }
 
@@ -1678,6 +1695,98 @@ describe("estimateTimeoutReclaimFee", () => {
     await expect(
       reclaimTimeout(frozenSigner, mockConfig, intention, { feeRate: 1000n }),
     ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
+  });
+
+  it("uses raw confirming block_hash for pack header when height-keyed cache is stale", async () => {
+    // CCC caches headers by height: A was fetched at 1000, then a reorg
+    // reconfirmed the creating tx in replacement block B at the same height.
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+    const orphanedHashA = "0x" + "aa".repeat(32);
+    const confirmingHashB = "0x" + "bb".repeat(32);
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const userLock = userLockScriptFrom(intention);
+    const feeCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "c1".repeat(32), index: 0 },
+      cellOutput: { capacity: 10_000_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+
+    let capturedTx: ccc.Transaction | undefined;
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        requestor: {
+          async request() {
+            return {
+              transaction: { version: "0x0" },
+              tx_status: {
+                status: "committed",
+                block_number: "0x3e8", // 1000
+                block_hash: confirmingHashB,
+              },
+            };
+          },
+        },
+        async getTransaction() {
+          return {
+            status: "committed",
+            transaction: ccc.Transaction.from({}),
+            blockNumber: packHeight,
+            blockHash: orphanedHashA, // stale / irrelevant once raw hash is used
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumber(height: bigint) {
+          // Height-keyed cache still returns orphaned A
+          if (height === packHeight) {
+            return { number: packHeight, hash: orphanedHashA } as ccc.ClientBlockHeader;
+          }
+          return { number: height, hash: "0x" + "ff".repeat(32) } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumberNoCache(height: bigint) {
+          if (height === packHeight) {
+            return { number: packHeight, hash: confirmingHashB } as ccc.ClientBlockHeader;
+          }
+          return undefined;
+        },
+        async getKnownScript() {
+          return { cellDeps: [] };
+        },
+        async getCellDeps() {
+          return [];
+        },
+      },
+      intention,
+      { userLockCells: [feeCell] },
+    ) as unknown as ccc.Client;
+
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return { script: userLock };
+      },
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        capturedTx = ccc.Transaction.from(txLike);
+        return "0x" + "dd".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
+
+    await reclaimTimeout(mockSigner, mockConfig, intention, { feeRate: 1000n });
+
+    expect(capturedTx).toBeDefined();
+    expect(capturedTx!.headerDeps[0]).toBe(confirmingHashB);
+    expect(capturedTx!.headerDeps[0]).not.toBe(orphanedHashA);
+    expect(capturedTx!.headerDeps[1]).toBe("0x" + "ff".repeat(32));
   });
 
   it("fails reclaimTimeout when cached committed creating tx is raw unknown", async () => {

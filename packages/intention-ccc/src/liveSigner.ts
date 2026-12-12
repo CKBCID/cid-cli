@@ -45,23 +45,30 @@ function signerMemberNames(signer: object): Set<string | symbol> {
  *   Proxy invariant TypeErrors
  * - Getters that read private fields keep `this` bound to the original signer
  * - Signing / sending stays on the original signer (callers use it separately)
+ *
+ * Delegated members (and the client used for liveness checks) are resolved from
+ * the signer at access / check time, so replacing a method after the adapter is
+ * created is visible to fee completion.
  */
 export function signerSkippingSpentCells(signer: ccc.Signer): ccc.Signer {
-  const client = signer.client;
+  const funding: Record<string | symbol, unknown> = {};
 
-  const funding: Record<string | symbol, unknown> = {
-    async *findCells(
+  Object.defineProperty(funding, "findCells", {
+    enumerable: true,
+    configurable: true,
+    value: async function* (
       ...args: Parameters<ccc.Signer["findCells"]>
     ): AsyncGenerator<ccc.Cell> {
+      // Resolve findCells and client at call time (not adapter creation time)
       for await (const cell of signer.findCells(...args)) {
-        const live = await client.getCellLive(cell.outPoint, true);
+        const live = await signer.client.getCellLive(cell.outPoint, true);
         if (!live) {
           continue;
         }
         yield live.cellOutput?.lock ? live : cell;
       }
     },
-  };
+  });
 
   Object.defineProperty(funding, "client", {
     enumerable: true,
@@ -75,26 +82,33 @@ export function signerSkippingSpentCells(signer: ccc.Signer): ccc.Signer {
     if (name === "findCells" || name === "client") {
       continue;
     }
-    const desc = propertyDescriptor(signer, name);
-    if (!desc) {
-      continue;
-    }
-    if (typeof desc.value === "function") {
-      funding[name] = (desc.value as (...a: unknown[]) => unknown).bind(signer);
-    } else if (desc.get || desc.set) {
-      Object.defineProperty(funding, name, {
-        enumerable: true,
-        configurable: true,
-        get: desc.get ? () => desc.get!.call(signer) : undefined,
-        set: desc.set
-          ? (v: unknown) => {
-              desc.set!.call(signer, v);
-            }
-          : undefined,
-      });
-    } else if ("value" in desc) {
-      funding[name] = desc.value;
-    }
+    Object.defineProperty(funding, name, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        const desc = propertyDescriptor(signer, name);
+        if (!desc) {
+          return undefined;
+        }
+        if (typeof desc.value === "function") {
+          return (desc.value as (...a: unknown[]) => unknown).bind(signer);
+        }
+        if (desc.get) {
+          return desc.get.call(signer);
+        }
+        return desc.value;
+      },
+      set(v: unknown) {
+        const desc = propertyDescriptor(signer, name);
+        if (desc?.set) {
+          desc.set.call(signer, v);
+          return;
+        }
+        if (desc && desc.writable !== false) {
+          (signer as unknown as Record<string | symbol, unknown>)[name] = v;
+        }
+      },
+    });
   }
 
   return funding as unknown as ccc.Signer;

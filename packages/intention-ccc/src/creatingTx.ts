@@ -29,7 +29,20 @@ export type CreatingTxResolution =
        * current chain, not a stale cached height.
        */
       packHeight?: bigint;
+      /**
+       * Hash of the block that currently confirms the creating tx (raw
+       * `tx_status.block_hash`). Prefer this for pack headerDeps — CCC caches
+       * headers by height, so a height-keyed lookup can return an orphaned
+       * pre-reorg header.
+       */
+      packBlockHash?: ccc.Hex;
     };
+
+/** Confirmed creating-tx pack height (+ optional confirming block hash). */
+export type CommittedCreatingConfirmation = {
+  packHeight: bigint;
+  packBlockHash?: ccc.Hex;
+};
 
 type RawTxStatusReply =
   | {
@@ -37,6 +50,7 @@ type RawTxStatusReply =
       tx_status?: {
         status?: string;
         block_number?: string | number | bigint;
+        block_hash?: string;
       };
     }
   | null
@@ -50,6 +64,14 @@ function packHeightFromRaw(raw: RawTxStatusReply): bigint | undefined {
   return ccc.numFrom(bn);
 }
 
+function packBlockHashFromRaw(raw: RawTxStatusReply): ccc.Hex | undefined {
+  const hash = raw?.tx_status?.block_hash;
+  if (hash === undefined || hash === null || hash === "") {
+    return undefined;
+  }
+  return ccc.hexFrom(hash);
+}
+
 function packHeightFromResponse(
   response: ccc.ClientTransactionResponse,
 ): bigint | undefined {
@@ -57,6 +79,15 @@ function packHeightFromResponse(
     return undefined;
   }
   return ccc.numFrom(response.blockNumber);
+}
+
+function packBlockHashFromResponse(
+  response: ccc.ClientTransactionResponse,
+): ccc.Hex | undefined {
+  if (!response.blockHash) {
+    return undefined;
+  }
+  return ccc.hexFrom(response.blockHash);
 }
 
 /**
@@ -93,15 +124,21 @@ async function recheckCachedTxStatus(
     rawStatus === "committed"
   ) {
     // Trust raw status; keep cached body (creating-tx outputs are immutable).
-    // Pack height comes from the raw confirmation when present.
+    // Pack height/hash come from the raw confirmation when present.
+    if (rawStatus === "committed") {
+      return {
+        outcome: "present",
+        status: rawStatus,
+        response: cached,
+        packHeight: packHeightFromRaw(raw) ?? packHeightFromResponse(cached),
+        packBlockHash:
+          packBlockHashFromRaw(raw) ?? packBlockHashFromResponse(cached),
+      };
+    }
     return {
       outcome: "present",
       status: rawStatus,
       response: cached,
-      packHeight:
-        rawStatus === "committed"
-          ? (packHeightFromRaw(raw) ?? packHeightFromResponse(cached))
-          : undefined,
     };
   }
   if (rawStatus === "sent") {
@@ -157,6 +194,10 @@ export async function resolveCreatingTransaction(
         response.status === "committed"
           ? packHeightFromResponse(response)
           : undefined,
+      packBlockHash:
+        response.status === "committed"
+          ? packBlockHashFromResponse(response)
+          : undefined,
     };
   }
   // CCC "rejected" / "unknown" / other (including rejected with a retained body)
@@ -164,18 +205,36 @@ export async function resolveCreatingTransaction(
 }
 
 /**
+ * Confirmation of a creating transaction that is still `"committed"` after the
+ * same raw re-check used by `getIntention`. Returns `null` when the tx is not
+ * committed or when no confirmation height is available. RPC errors propagate.
+ */
+export async function getCommittedCreatingConfirmation(
+  client: ccc.Client,
+  txHash: string,
+): Promise<CommittedCreatingConfirmation | null> {
+  const resolved = await resolveCreatingTransaction(client, txHash);
+  if (resolved.outcome !== "present" || resolved.status !== "committed") {
+    return null;
+  }
+  if (resolved.packHeight === undefined) {
+    return null;
+  }
+  return {
+    packHeight: resolved.packHeight,
+    packBlockHash: resolved.packBlockHash,
+  };
+}
+
+/**
  * Pack height of a creating transaction that is still `"committed"` after the
  * same raw re-check used by `getIntention`. Returns `null` when the tx is not
- * committed (including cached-committed + raw unknown/rejected after a reorg)
- * or when no confirmation height is available. RPC errors propagate.
+ * committed or when no confirmation height is available. RPC errors propagate.
  */
 export async function getCommittedCreatingPackHeight(
   client: ccc.Client,
   txHash: string,
 ): Promise<bigint | null> {
-  const resolved = await resolveCreatingTransaction(client, txHash);
-  if (resolved.outcome !== "present" || resolved.status !== "committed") {
-    return null;
-  }
-  return resolved.packHeight ?? null;
+  const confirmation = await getCommittedCreatingConfirmation(client, txHash);
+  return confirmation?.packHeight ?? null;
 }

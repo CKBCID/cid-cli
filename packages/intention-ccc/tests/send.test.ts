@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
 import { sendIntention, estimateIntentionCost } from "../src/send.js";
-import { XUDT_CODE_HASH, occupiedCapacity, toCkbScript } from "../src/utils.js";
+import { signerSkippingSpentCells } from "../src/liveSigner.js";
+import {
+  XUDT_AMOUNT_MAX,
+  XUDT_CODE_HASH,
+  occupiedCapacity,
+  toCkbScript,
+} from "../src/utils.js";
 import type { CidConfig } from "../src/types.js";
 
 // Mock config
@@ -143,8 +149,26 @@ function createFundingSigner(opts: {
     async getAddressObjs() {
       return [{ script: lock }];
     },
-    async *findCells() {
+    async *findCells(filter?: {
+      script?: ccc.ScriptLike;
+      scriptLenRange?: [number | bigint, number | bigint];
+      outputDataLenRange?: [number | bigint, number | bigint];
+    }) {
       for (const cell of findYield) {
+        if (filter?.script) {
+          const want = ccc.Script.from(filter.script);
+          if (!cell.cellOutput.type?.eq(want)) continue;
+        }
+        if (filter?.scriptLenRange) {
+          const [lo, hi] = filter.scriptLenRange.map(Number);
+          const len = cell.cellOutput.type?.occupiedSize ?? 0;
+          if (len < lo || len >= hi) continue;
+        }
+        if (filter?.outputDataLenRange) {
+          const [lo, hi] = filter.outputDataLenRange.map(Number);
+          const len = ccc.bytesFrom(cell.outputData ?? "0x").length;
+          if (len < lo || len >= hi) continue;
+        }
         yield cell;
       }
     },
@@ -1039,5 +1063,119 @@ describe("estimateIntentionCost adaptive collection", () => {
       txHash: expect.stringMatching(/^0x/),
       intentionOutPoint: { index: 0 },
     });
+  });
+
+  it("trims surplus xUDT inputs so change fits in u128 (max cell + small cell)", async () => {
+    // CCC completeInputsByUdt can select [2^128-1, 2] for amount 1 → change 2^128
+    // which overflows 16-byte encoding. Drop the surplus cell so change is 2^128-2.
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const maxCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "f1".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_0000_0000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(XUDT_AMOUNT_MAX, 16)),
+    });
+    const smallCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "f2".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_0000_0000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(2n, 16)),
+    });
+    const liveCap = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "f3".repeat(32), index: 0 },
+      cellOutput: { capacity: 10_000_000_000_000n, lock },
+      outputData: "0x",
+    });
+
+    const { signer, client } = createFundingSigner({
+      cells: [maxCell, smallCell, liveCap],
+      findCellsYield: [maxCell, smallCell, liveCap],
+    });
+
+    const xUdt = { typeScript: xUdtType, amount: 1n };
+    let builtTx: ccc.Transaction | undefined;
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    const estimate = await estimateIntentionCost(
+      signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      xUdt,
+      1000n,
+    );
+    await expect(
+      sendIntention(
+        sendSigner,
+        mockConfig,
+        processTypeHash,
+        payload,
+        capacity,
+        xUdt,
+        1000n,
+      ),
+    ).resolves.toBeDefined();
+
+    expect(builtTx).toBeDefined();
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === maxCell.outPoint.txHash,
+      ),
+    ).toBe(true);
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === smallCell.outPoint.txHash,
+      ),
+    ).toBe(false);
+    // Change output amount must be encodable u128
+    const changeOut = builtTx!.outputs.find((o) => o.type?.eq(xUdtType) && o.lock.eq(lock));
+    expect(changeOut).toBeDefined();
+    const changeIdx = builtTx!.outputs.indexOf(changeOut!);
+    const changeAmount = ccc.udtBalanceFrom(builtTx!.outputsData[changeIdx]!);
+    expect(changeAmount).toBe(XUDT_AMOUNT_MAX - 1n);
+    expect(estimate).toBe(capacity + (await builtTx!.getFee(client as unknown as ccc.Client)));
+  });
+
+  it("resolves delegated signer methods at access time after the funding adapter is created", async () => {
+    const { signer } = createFundingSigner({});
+    const funding = signerSkippingSpentCells(signer);
+    let replacementCalls = 0;
+    const originalPrepare = signer.prepareTransaction.bind(signer);
+    (signer as { prepareTransaction: unknown }).prepareTransaction = async (
+      txLike: ccc.TransactionLike,
+    ) => {
+      replacementCalls++;
+      return originalPrepare(txLike);
+    };
+
+    // Access after replacement — must see the new implementation
+    await funding.prepareTransaction(ccc.Transaction.from({ outputs: [] }));
+    expect(replacementCalls).toBe(1);
+
+    await estimateIntentionCost(
+      signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      undefined,
+      1000n,
+    );
+    expect(replacementCalls).toBeGreaterThanOrEqual(1);
   });
 });

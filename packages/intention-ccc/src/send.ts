@@ -15,18 +15,6 @@ import {
   XUDT_CODE_HASH,
 } from "./utils.js";
 
-/** Placeholder outpoint hash used only for offline fee size estimation. */
-const PLACEHOLDER_TX_HASH = "0x" + "00".repeat(32);
-
-/** Length of a secp256k1_blake160 signature placed in the lock witness. */
-const SECP256K1_SIGNATURE_LENGTH = 65;
-
-/**
- * Assumed number of pure-capacity funding inputs when estimating send cost offline.
- * Using more than one avoids under-quoting wallets whose capacity is fragmented.
- */
-const ESTIMATE_CAPACITY_INPUT_COUNT = 3;
-
 /**
  * Build the Intention output lock/type/data for the signer's user lock and
  * validate the requested capacity against the occupied capacity.
@@ -123,6 +111,84 @@ async function buildValidatedIntentionOutput(
 }
 
 /**
+ * Build the same completed Intention funding transaction that `sendIntention`
+ * would sign and broadcast: outputs, CID/xUDT deps, UDT/capacity inputs, fee,
+ * change, and signer preparation (including Secp256k1Blake160 cell deps /
+ * witnesses via `completeFeeBy` → `prepareTransaction`).
+ */
+async function buildCompletedIntentionTx(
+  signer: ccc.Signer,
+  config: CidConfig,
+  processTypeHash: string,
+  payloadData: Uint8Array,
+  intentionCapacity: bigint,
+  xUdt?: XUdtAsset,
+  feeRate?: bigint,
+): Promise<ccc.Transaction> {
+  const client = signer.client;
+
+  const { intentionLock, intentionType, intentionData, userLockScript } =
+    await buildValidatedIntentionOutput(
+      signer,
+      config,
+      processTypeHash,
+      payloadData,
+      intentionCapacity,
+      xUdt,
+    );
+
+  const tx = ccc.Transaction.from({
+    outputs: [
+      {
+        lock: intentionLock,
+        type: intentionType,
+        capacity: intentionCapacity,
+      },
+    ],
+    outputsData: [intentionData],
+  });
+
+  // CID code cell dep
+  tx.cellDeps.push(
+    ccc.CellDep.from({
+      outPoint: {
+        txHash: config.cidLockDep.outPoint.txHash,
+        index: config.cidLockDep.outPoint.index,
+      },
+      depType: config.cidLockDep.depType,
+    }),
+  );
+
+  // xUDT cell dep if needed
+  if (xUdt) {
+    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+  }
+
+  // Complete inputs / change / fee (prepareTransaction adds lock deps + witnesses)
+  if (xUdt) {
+    await tx.completeInputsByUdt(signer, xUdt.typeScript, 0n);
+
+    const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdt.typeScript);
+    const outputsUdtBalance = tx.getOutputsUdtBalance(xUdt.typeScript);
+    const udtBalanceDiff = inputsUdtBalance - outputsUdtBalance;
+
+    if (udtBalanceDiff > 0n) {
+      tx.addOutput(
+        {
+          lock: userLockScript,
+          type: ccc.Script.from(xUdt.typeScript),
+        },
+        ccc.numLeToBytes(udtBalanceDiff, 16),
+      );
+    }
+  }
+  await tx.completeInputsByCapacity(signer);
+  await tx.completeFeeBy(signer, feeRate);
+
+  return tx;
+}
+
+/**
  * Build and send a CID Intention cell transaction.
  *
  * @param signer - CCC Signer instance
@@ -149,73 +215,16 @@ export async function sendIntention(
   xUdt?: XUdtAsset,
   feeRate?: bigint,
 ): Promise<SendIntentionResult> {
-  const client = signer.client;
-
-  // 1-3. Build and validate the Intention output (shared with estimateIntentionCost)
-  const { intentionLock, intentionType, intentionData, userLockScript } =
-    await buildValidatedIntentionOutput(
-      signer,
-      config,
-      processTypeHash,
-      payloadData,
-      intentionCapacity,
-      xUdt,
-    );
-
-  const tx = ccc.Transaction.from({
-    outputs: [
-      {
-        lock: intentionLock,
-        type: intentionType,
-        capacity: intentionCapacity,
-      },
-    ],
-    outputsData: [intentionData],
-  });
-
-  // 4. Add CID code cell dep
-  tx.cellDeps.push(
-    ccc.CellDep.from({
-      outPoint: {
-        txHash: config.cidLockDep.outPoint.txHash,
-        index: config.cidLockDep.outPoint.index,
-      },
-      depType: config.cidLockDep.depType,
-    }),
+  const tx = await buildCompletedIntentionTx(
+    signer,
+    config,
+    processTypeHash,
+    payloadData,
+    intentionCapacity,
+    xUdt,
+    feeRate,
   );
 
-  // 5. Add xUDT cell dep if needed
-  if (xUdt) {
-    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
-  }
-
-  // 6. Complete the transaction (add inputs, change, witnesses)
-  if (xUdt) {
-    // Collect xUDT inputs
-    await tx.completeInputsByUdt(signer, xUdt.typeScript, 0n);
-    
-    // Add UDT change output if needed (CCC doesn't add this automatically)
-    const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdt.typeScript);
-    const outputsUdtBalance = tx.getOutputsUdtBalance(xUdt.typeScript);
-    const udtBalanceDiff = inputsUdtBalance - outputsUdtBalance;
-    
-    if (udtBalanceDiff > 0n) {
-      // Add change output to payer lock
-      const payerLock = userLockScript;
-      tx.addOutput(
-        {
-          lock: payerLock,
-          type: ccc.Script.from(xUdt.typeScript),
-        },
-        ccc.numLeToBytes(udtBalanceDiff, 16),
-      );
-    }
-  }
-  // Complete CKB capacity (will add more inputs if needed for capacity + fee)
-  await tx.completeInputsByCapacity(signer);
-  await tx.completeFeeBy(signer, feeRate);
-
-  // 7. Sign and send
   const txHash = await signer.sendTransaction(tx);
 
   return {
@@ -228,15 +237,15 @@ export async function sendIntention(
 }
 
 /**
- * Estimate the total capacity needed for an Intention (output + fee + change).
- * Does not send a transaction; useful for balance checks.
+ * Estimate the total capacity needed for an Intention (outputs funded from the wallet).
+ * Does not sign or send a transaction; useful for balance checks.
  *
- * Builds the same Intention output, CID/xUDT deps, and capacity rules as
- * `sendIntention`, then sizes a completed-shaped transaction offline:
- * funding inputs, optional xUDT change, a CKB change cell locked by the
- * signer's user lock, and a secp256k1-sized lock witness. Payload size is
- * reflected in the Intention lock args (and thus the fee). When `feeRate` is
- * omitted, uses `signer.client.getFeeRate()` (RPC errors propagate).
+ * Runs the same input collection and fee completion as `sendIntention`
+ * (`completeInputsByUdt` / `completeInputsByCapacity` / `completeFeeBy`), including
+ * the lock cell deps and witnesses that `prepareTransaction` adds (e.g.
+ * Secp256k1Blake160). Returns the sum of collected input capacities — the CKB
+ * that must be available in the selected cells. When `feeRate` is omitted, uses
+ * `signer.client.getFeeRate()` (RPC errors propagate).
  *
  * @param signer - CCC Signer instance (its recommended lock is the User Lock)
  * @param config - CID lock configuration
@@ -247,9 +256,10 @@ export async function sendIntention(
  * @param xUdt - Optional xUDT asset
  * @param feeRate - Optional fee rate in shannons per KB (default: the network fee
  *   rate from `signer.client.getFeeRate()`, same source as `estimateTimeoutReclaimFee`)
- * @returns Estimated total capacity needed (Intention + fee + change minimum)
- * @throws If the user lock is unsupported (data2), inputs are invalid, or
- *   `intentionCapacity` violates the occupied-capacity rule
+ * @returns Estimated total capacity drawn from wallet inputs
+ * @throws If the user lock is unsupported (data2), inputs are invalid,
+ *   `intentionCapacity` violates the occupied-capacity rule, or the signer
+ *   lacks sufficient live cells
  */
 export async function estimateIntentionCost(
   signer: ccc.Signer,
@@ -260,82 +270,15 @@ export async function estimateIntentionCost(
   xUdt?: XUdtAsset,
   feeRate?: bigint,
 ): Promise<bigint> {
-  const client = signer.client;
-
-  // Same user lock, encoding, xUDT checks and capacity rules as sendIntention
-  const { intentionLock, intentionType, intentionData, userLockScript } =
-    await buildValidatedIntentionOutput(
-      signer,
-      config,
-      processTypeHash,
-      payloadData,
-      intentionCapacity,
-      xUdt,
-    );
-
-  const tx = ccc.Transaction.from({
-    outputs: [
-      {
-        lock: intentionLock,
-        type: intentionType,
-        capacity: intentionCapacity,
-      },
-    ],
-    outputsData: [intentionData],
-  });
-
-  tx.cellDeps.push(
-    ccc.CellDep.from({
-      outPoint: {
-        txHash: config.cidLockDep.outPoint.txHash,
-        index: config.cidLockDep.outPoint.index,
-      },
-      depType: config.cidLockDep.depType,
-    }),
+  const tx = await buildCompletedIntentionTx(
+    signer,
+    config,
+    processTypeHash,
+    payloadData,
+    intentionCapacity,
+    xUdt,
+    feeRate,
   );
 
-  if (xUdt) {
-    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
-    // xUDT funding input + change output (same shape sendIntention may produce)
-    tx.addInput({
-      previousOutput: { txHash: PLACEHOLDER_TX_HASH, index: 0 },
-    });
-    const xudtType = ccc.Script.from(xUdt.typeScript);
-    const xudtChangeCap = occupiedCapacity(userLockScript, xudtType, 16);
-    tx.addOutput(
-      {
-        lock: userLockScript,
-        type: xudtType,
-        capacity: xudtChangeCap,
-      },
-      ccc.hexFrom(encodeXUdtAmount(xUdt.amount)),
-    );
-  }
-
-  // Assumed pure-capacity funding inputs (conservative count for fragmented wallets)
-  for (let i = 0; i < ESTIMATE_CAPACITY_INPUT_COUNT; i++) {
-    tx.addInput({
-      previousOutput: { txHash: PLACEHOLDER_TX_HASH, index: i + 10 },
-    });
-  }
-
-  // CKB change cell locked by the User Lock (actual occupied minimum for this lock)
-  const changeMin = occupiedCapacity(userLockScript, undefined, 0);
-  tx.addOutput({ lock: userLockScript, capacity: changeMin });
-
-  // One secp256k1 lock witness for the User Lock input group
-  while (tx.witnesses.length < tx.inputs.length) {
-    tx.witnesses.push("0x");
-  }
-  tx.setWitnessArgs(
-    0,
-    ccc.WitnessArgs.from({
-      lock: ccc.hexFrom(new Uint8Array(SECP256K1_SIGNATURE_LENGTH)),
-    }),
-  );
-
-  const rate = feeRate ?? (await client.getFeeRate());
-  const estimatedFee = tx.estimateFee(rate);
-
-  return intentionCapacity + estimatedFee + changeMin;
+  return tx.getInputsCapacity(signer.client);
 }

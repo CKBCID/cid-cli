@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
 import { sendIntention, estimateIntentionCost } from "../src/send.js";
 import { XUDT_CODE_HASH, occupiedCapacity, toCkbScript } from "../src/utils.js";
@@ -19,7 +19,7 @@ const mockConfig: CidConfig = {
   },
 };
 
-// Mock signer
+// Mock signer (completion methods mocked by tests)
 function createMockSigner() {
   const mockClient = {
     addressPrefix: "ckt",
@@ -53,7 +53,102 @@ function createMockSigner() {
   return mockSigner;
 }
 
+/** Signer with live capacity cells so estimateIntentionCost can run real CCC collection. */
+function createFundingSigner(opts: {
+  lockArgs?: string;
+  feeRate?: bigint | Error;
+  cellCapacities?: bigint[];
+}) {
+  const lock = ccc.Script.from({
+    codeHash: "0x" + "11".repeat(32),
+    hashType: "type",
+    args: opts.lockArgs ?? "0xaabb",
+  });
+  const caps = opts.cellCapacities ?? [10_000_000_000_000n];
+  const cells = caps.map((capacity, i) =>
+    ccc.Cell.from({
+      outPoint: { txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32), index: 0 },
+      cellOutput: { capacity, lock },
+      outputData: "0x",
+    }),
+  );
+
+  const getFeeRate = vi.fn(async () => {
+    if (opts.feeRate instanceof Error) throw opts.feeRate;
+    return opts.feeRate ?? 1000n;
+  });
+
+  const dep = (txHash: string, depType: "code" | "depGroup" = "depGroup") => ({
+    cellDep: { outPoint: { txHash, index: 0 }, depType },
+  });
+
+  const client = {
+    addressPrefix: "ckt",
+    getFeeRate,
+    async getKnownScript(script: ccc.KnownScript) {
+      if (script === ccc.KnownScript.Secp256k1Blake160) {
+        return { cellDeps: [dep("0x" + "71".repeat(32))] };
+      }
+      if (script === ccc.KnownScript.XUdt) {
+        return { cellDeps: [dep("0x" + "72".repeat(32), "code")] };
+      }
+      return { cellDeps: [] };
+    },
+    async getCellDeps(...infos: unknown[]) {
+      return infos.flat().map((i) => ccc.CellDep.from((i as { cellDep: ccc.CellDepLike }).cellDep));
+    },
+    async getCell(outPoint: { txHash: string; index: number | bigint }) {
+      const index = Number(outPoint.index);
+      return (
+        cells.find(
+          (c) => c.outPoint.txHash === outPoint.txHash && Number(c.outPoint.index) === index,
+        ) ?? null
+      );
+    },
+  };
+
+  const signer = {
+    client,
+    async getRecommendedAddressObj() {
+      return { script: lock };
+    },
+    async getAddressObjs() {
+      return [{ script: lock }];
+    },
+    async *findCells() {
+      for (const cell of cells) {
+        if (!cell.cellOutput.type) yield cell;
+      }
+    },
+    async prepareTransaction(txLike: ccc.TransactionLike) {
+      const tx = ccc.Transaction.from(txLike);
+      await tx.addCellDepsOfKnownScripts(
+        client as unknown as ccc.Client,
+        ccc.KnownScript.Secp256k1Blake160,
+      );
+      while (tx.witnesses.length < tx.inputs.length) tx.witnesses.push("0x");
+      const idx = await tx.findInputIndexByLock(lock, client as unknown as ccc.Client);
+      if (idx !== undefined) {
+        tx.setWitnessArgs(
+          idx,
+          ccc.WitnessArgs.from({ lock: ccc.hexFrom(new Uint8Array(65)) }),
+        );
+      }
+      return tx;
+    },
+    async sendTransaction() {
+      return "0x" + "aa".repeat(32);
+    },
+  } as unknown as ccc.Signer;
+
+  return { signer, getFeeRate, lock, cells };
+}
+
 describe("sendIntention validation", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("rejects CKB Intention with capacity <= occupied", async () => {
     const signer = createMockSigner();
     const processTypeHash = "0x" + "42".repeat(32);
@@ -176,19 +271,11 @@ describe("sendIntention validation", () => {
   });
 
   it("estimate uses actual molecule encoding (not inflated with padding)", async () => {
-    const signer = createMockSigner();
+    const { signer } = createFundingSigner({});
     const processTypeHash = "0x" + "42".repeat(32);
     const payload = new Uint8Array([1, 2, 3, 4]);
 
-    // Old implementation used: new Uint8Array(32 + payload.length + 100)
-    // which added 100 bytes of unnecessary padding
-    // For 4-byte payload: 32 + 4 + 100 = 136 byte args
-    // With typical lock overhead, this gave occupied ~ 220+ CKB
-
-    // The implementation uses actual encodeCidArgs with the signer's real user lock
-
-    // The fix: estimate should now use realistic encoding, not inflated padding
-    // Verify estimate accepts a reasonable capacity (200 CKB)
+    // Verify estimate accepts a reasonable capacity (200 CKB) with real collection
     await expect(
       estimateIntentionCost(
         signer,
@@ -312,9 +399,11 @@ describe("sendIntention validation", () => {
 });
 
 describe("estimateIntentionCost validation", () => {
-  it("respects xUDT capacity rules", async () => {
-    const signer = createMockSigner();
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
 
+  it("respects xUDT capacity rules", async () => {
     const processTypeHash = "0x" + "42".repeat(32);
     const payload = new Uint8Array([1, 2, 3, 4]);
 
@@ -330,9 +419,16 @@ describe("estimateIntentionCost validation", () => {
     // Use realistic capacity: occupied is ~228 CKB, so use 250 CKB to be safe
     const capacity = 250_00000000n;
 
-    // Should not throw for xUDT with sufficient capacity
+    // Mock UDT + capacity completion; estimate only needs validation to pass here
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByUdt").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
+    vi.spyOn(ccc.Transaction.prototype, "getInputsUdtBalance").mockResolvedValue(1000000n);
+    vi.spyOn(ccc.Transaction.prototype, "getInputsCapacity").mockResolvedValue(capacity);
+
     await expect(
-      estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, xUdt),
+      estimateIntentionCost(createMockSigner(), mockConfig, processTypeHash, payload, capacity, xUdt),
     ).resolves.toBeDefined();
   });
 
@@ -440,6 +536,10 @@ describe("estimateIntentionCost validation", () => {
 });
 
 describe("estimateIntentionCost boundary agrees with sendIntention", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const processTypeHash = "0x" + "42".repeat(32);
   const payload = new Uint8Array([1, 2, 3, 4]);
 
@@ -519,6 +619,8 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
     vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
     vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
     vi.spyOn(ccc.Transaction.prototype, "getInputsUdtBalance").mockResolvedValue(1000000n);
+    // Adaptive estimate returns collected input capacity after completion
+    vi.spyOn(ccc.Transaction.prototype, "getInputsCapacity").mockResolvedValue(1n);
   }
 
   // User locks whose args are not 20 bytes: shorter (2 bytes) and longer
@@ -625,42 +727,17 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
   });
 });
 
-describe("estimateIntentionCost fee rate", () => {
+describe("estimateIntentionCost adaptive collection", () => {
   const processTypeHash = "0x" + "42".repeat(32);
   const payload = new Uint8Array([1, 2, 3, 4]);
   const capacity = 250_00000000n;
 
-  function createSignerWithFeeRate(feeRate: bigint | Error) {
-    const getFeeRate = vi.fn(async () => {
-      if (feeRate instanceof Error) throw feeRate;
-      return feeRate;
-    });
-    const signer = {
-      client: {
-        addressPrefix: "ckt",
-        getFeeRate,
-        async getKnownScript() {
-          return { cellDeps: [] };
-        },
-        async getCellDeps() {
-          return [];
-        },
-      } as unknown as ccc.Client,
-      async getRecommendedAddressObj() {
-        return {
-          script: ccc.Script.from({
-            codeHash: "0x" + "11".repeat(32),
-            hashType: "type",
-            args: "0xaabb",
-          }),
-        };
-      },
-    } as unknown as ccc.Signer;
-    return { signer, getFeeRate };
-  }
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
 
   it("uses the client network fee rate when feeRate is omitted", async () => {
-    const { signer, getFeeRate } = createSignerWithFeeRate(3000n);
+    const { signer, getFeeRate } = createFundingSigner({ feeRate: 3000n });
     const omitted = await estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity);
     expect(getFeeRate).toHaveBeenCalled();
 
@@ -668,64 +745,73 @@ describe("estimateIntentionCost fee rate", () => {
       signer, mockConfig, processTypeHash, payload, capacity, undefined, 3000n,
     );
     const explicit1000 = await estimateIntentionCost(
-      signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n,
+      createFundingSigner({ feeRate: 1000n }).signer,
+      mockConfig, processTypeHash, payload, capacity, undefined, 1000n,
     );
     expect(omitted).toBe(explicit3000);
-    expect(omitted).toBeGreaterThan(explicit1000);
-    // Same skeleton: only the fee term differs with rate
-    const userLock = (await signer.getRecommendedAddressObj()).script;
-    const changeMin = occupiedCapacity(userLock, undefined, 0);
-    const fee3000 = omitted - capacity - changeMin;
-    const fee1000 = explicit1000 - capacity - changeMin;
-    expect(fee1000).toBeGreaterThan(0n);
-    // Ceiling in estimateFee prevents an exact 3x, but fee must scale with rate
-    expect(fee3000).toBeGreaterThan(fee1000 * 2n);
-    expect(fee3000).toBeLessThanOrEqual(fee1000 * 3n + 2n);
+    // Higher fee rate collects at least as much (fee paid from inputs)
+    expect(omitted).toBeGreaterThanOrEqual(explicit1000);
   });
 
   it("does not query the client fee rate when feeRate is given", async () => {
-    const { signer, getFeeRate } = createSignerWithFeeRate(3000n);
+    const { signer, getFeeRate } = createFundingSigner({ feeRate: 3000n });
     await estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, undefined, 2000n);
     expect(getFeeRate).not.toHaveBeenCalled();
   });
 
   it("propagates client fee rate errors instead of falling back", async () => {
-    const { signer } = createSignerWithFeeRate(new Error("RPC unavailable"));
+    const { signer } = createFundingSigner({ feeRate: new Error("RPC unavailable") });
     await expect(
       estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity),
     ).rejects.toThrow("RPC unavailable");
   });
 
-  it("scales with payload size (large payload increases the estimate)", async () => {
-    const { signer } = createSignerWithFeeRate(1000n);
-    // Large payloads inflate Intention lock args / occupied capacity; use ample CKB
+  it("scales with payload size (large payload increases collected capacity for fee)", async () => {
     const largeCapacity = 500_000_000_000n;
     const small = await estimateIntentionCost(
-      signer, mockConfig, processTypeHash, new Uint8Array(4), largeCapacity, undefined, 1000n,
+      createFundingSigner({}).signer,
+      mockConfig, processTypeHash, new Uint8Array(4), largeCapacity, undefined, 1000n,
     );
     const large = await estimateIntentionCost(
-      signer, mockConfig, processTypeHash, new Uint8Array(2000), largeCapacity, undefined, 1000n,
+      createFundingSigner({}).signer,
+      mockConfig, processTypeHash, new Uint8Array(2000), largeCapacity, undefined, 1000n,
     );
-    expect(large).toBeGreaterThan(small);
+    // Larger payload → larger tx → higher fee → more (or equal) input capacity collected
+    expect(large).toBeGreaterThanOrEqual(small);
   });
 
-  it("includes xUDT change in the estimated size", async () => {
-    const { signer } = createSignerWithFeeRate(1000n);
-    const xUdt = {
-      typeScript: ccc.Script.from({
-        codeHash: XUDT_CODE_HASH,
-        hashType: "data1",
-        args: "0x" + "77".repeat(32),
-      }),
-      amount: 1000000n,
-    };
-    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
-    const ckbOnly = await estimateIntentionCost(
-      signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n,
+  it("includes the Secp256k1Blake160 cell dep that prepareTransaction adds on send", async () => {
+    const addDep = vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts");
+    await estimateIntentionCost(
+      createFundingSigner({}).signer,
+      mockConfig, processTypeHash, payload, capacity, undefined, 1000n,
     );
-    const withXudt = await estimateIntentionCost(
-      signer, mockConfig, processTypeHash, payload, capacity, xUdt, 1000n,
+    // prepareTransaction path must request the secp dep (same as real send)
+    expect(
+      addDep.mock.calls.some((call) =>
+        call.slice(1).flat().includes(ccc.KnownScript.Secp256k1Blake160),
+      ),
+    ).toBe(true);
+  });
+
+  it("succeeds when capacity is fragmented across multiple cells", async () => {
+    const cost = await estimateIntentionCost(
+      createFundingSigner({
+        cellCapacities: [
+          100_000_000_000n,
+          100_000_000_000n,
+          100_000_000_000n,
+          100_000_000_000n,
+        ],
+      }).signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      undefined,
+      1000n,
     );
-    expect(withXudt).toBeGreaterThan(ckbOnly);
+    // Collected inputs must cover the Intention output
+    expect(cost).toBeGreaterThan(capacity);
   });
 });

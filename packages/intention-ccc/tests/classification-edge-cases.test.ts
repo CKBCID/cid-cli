@@ -465,7 +465,7 @@ describe("Classification edge cases", () => {
           };
         },
         async getTransaction() {
-          return { blockNumber: 1000n };
+          return { status: "committed", blockNumber: 1000n };
         },
       } as unknown as ccc.Client;
 
@@ -557,7 +557,7 @@ describe("Classification edge cases", () => {
           };
         },
         async getTransaction() {
-          return { blockNumber: 1000n };
+          return { status: "committed", blockNumber: 1000n };
         },
       } as unknown as ccc.Client;
 
@@ -630,7 +630,7 @@ describe("Classification edge cases", () => {
           }
         },
         async getTransaction() {
-          return { blockNumber: 1000n };
+          return { status: "committed", blockNumber: 1000n };
         },
       } as unknown as ccc.Client;
 
@@ -746,7 +746,7 @@ describe("Classification edge cases", () => {
           };
         },
         async getTransaction() {
-          return { blockNumber: 1000n };
+          return { status: "committed", blockNumber: 1000n };
         },
       } as unknown as ccc.Client;
 

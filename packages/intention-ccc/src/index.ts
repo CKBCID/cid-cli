@@ -51,6 +51,7 @@ export {
   findIntentionsByUser,
   getIntention,
   isCidIntentionLock,
+  isValidOutputIndex,
   isTimeoutReached,
 } from "./query.js";
 

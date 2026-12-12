@@ -18,14 +18,18 @@ import {
  * Resolve discovery status for a cell yielded by `client.findCells`.
  *
  * CCC's client cache marks outputs of a just-sent transaction as usable before
- * the tx is committed, so discovery can see pending Intentions. Match
- * `getIntention`: `"sent"` / `"pending"` / `"proposed"` → `"pending"`, otherwise
- * `"live"` (findCells only yields collectable cells).
+ * the tx is committed (and may keep them after rejection). Match `getIntention`
+ * for collectable cells:
+ * - `"sent"` / `"pending"` / `"proposed"` → `"pending"`
+ * - `"committed"` (or no resolvable creating tx) → `"live"`
+ * - `"rejected"` / other → `null` (skip; `getIntention` returns null)
+ *
+ * RPC errors from `getTransaction` propagate.
  */
 async function resolveDiscoveryStatus(
   client: ccc.Client,
   cell: ccc.Cell,
-): Promise<IntentionStatus> {
+): Promise<IntentionStatus | null> {
   const txWithStatus = await client.getTransaction(cell.outPoint.txHash);
   if (!txWithStatus) {
     // Indexer/live path without a resolvable creating tx
@@ -35,7 +39,11 @@ async function resolveDiscoveryStatus(
   if (status === "sent" || status === "pending" || status === "proposed") {
     return "pending";
   }
-  return "live";
+  if (status === "committed") {
+    return "live";
+  }
+  // Rejected (or any other non-collectable creating-tx status): not an Intention
+  return null;
 }
 
 /**
@@ -43,7 +51,9 @@ async function resolveDiscoveryStatus(
  *
  * Status is resolved the same way as `getIntention` for collectable cells:
  * recently sent (still uncommitted) Intentions from the CCC client cache are
- * reported as `"pending"`; committed collectable cells are `"live"`.
+ * reported as `"pending"`; committed collectable cells are `"live"`. Creating
+ * transactions that are `"rejected"` (or otherwise non-collectable) are omitted,
+ * matching `getIntention` returning null for those outpoints.
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
@@ -89,8 +99,11 @@ export async function findIntentionsByProcess(
     },
     "asc",
   )) {
-    // Status lookup errors (RPC) propagate; only decode failures are skipped
+    // Status lookup errors (RPC) propagate; only decode failures / rejects are skipped
     const status = await resolveDiscoveryStatus(client, cell);
+    if (status === null) {
+      continue;
+    }
     try {
       const intention = await decodeIntentionCell(client, cell, status);
       decoded.push(intention);
@@ -150,8 +163,11 @@ export async function findIntentionsByUser(
     },
     "asc",
   )) {
-    // Status lookup errors (RPC) propagate; only decode failures are skipped
+    // Status lookup errors (RPC) propagate; only decode failures / rejects are skipped
     const status = await resolveDiscoveryStatus(client, cell);
+    if (status === null) {
+      continue;
+    }
     let decoded: IntentionCell;
     let embeddedUserLock: ccc.Script;
     try {
@@ -195,16 +211,27 @@ export function isCidIntentionLock(
 }
 
 /**
+ * True when `index` is a valid CKB output index for CCC OutPoint serialization:
+ * a non-negative integer that fits in a u32 (0 .. 2^32-1). Non-integers and
+ * overflows throw from CCC (`RangeError` / `struct.index - number overflow`);
+ * callers that want missing/invalid-index semantics should check this first.
+ */
+export function isValidOutputIndex(index: number): boolean {
+  return Number.isInteger(index) && index >= 0 && index <= 0xffffffff;
+}
+
+/**
  * Get a specific Intention cell by outpoint and decode it.
  *
  * Distinguishes non-CID cells from malformed CID Intentions:
  * - Output not locked by the configured CID lock → returns `null` (not an Intention)
+ * - Invalid output index (non-integer, negative, or u32 overflow) → returns `null`
  * - CID lock with malformed args → throws (recognized lock, invalid encoding)
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration (used to verify the cell's lock identity)
  * @param txHash - Transaction hash
- * @param index - Output index
+ * @param index - Output index (must be a u32 integer; invalid indexes return null)
  * @returns Decoded Intention cell with status, or null if not found / not a CID Intention
  */
 export async function getIntention(
@@ -213,6 +240,12 @@ export async function getIntention(
   txHash: string,
   index: number,
 ): Promise<IntentionCell | null> {
+  // Reject indexes that CCC OutPoint serialization would throw on, so callers
+  // get the documented null-for-invalid-index behavior instead of RangeError.
+  if (!isValidOutputIndex(index)) {
+    return null;
+  }
+
   // First try to get as live cell
   const liveCell = await client.getCellLive({ txHash, index }, true);
   if (liveCell) {

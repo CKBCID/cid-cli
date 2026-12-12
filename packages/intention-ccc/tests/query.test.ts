@@ -5,6 +5,7 @@ import {
   findIntentionsByUser,
   getIntention,
   isTimeoutReached,
+  isValidOutputIndex,
   classifySettlementHop,
 } from "../src/query.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
@@ -112,6 +113,59 @@ describe("findIntentionsByProcess search mode", () => {
     const result = await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10);
     expect(result).toHaveLength(1);
     expect(result[0]!.status).toBe("live");
+  });
+
+  it("omits cells whose creating tx was rejected (matches getIntention null)", async () => {
+    const cell = createMockCell(3);
+    let getTxCalls = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction(txHash: string) {
+        getTxCalls++;
+        expect(txHash).toBe(cell.outPoint.txHash);
+        return {
+          status: "rejected",
+          transaction: ccc.Transaction.from({}),
+        };
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    const discovered = await findIntentionsByProcess(
+      mockClient,
+      mockConfig,
+      processTypeHash,
+      10,
+    );
+    expect(getTxCalls).toBe(1);
+    expect(discovered).toEqual([]);
+
+    // Same outpoint: getIntention returns null for rejected creating txs
+    const getClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null;
+      },
+      async getTransaction() {
+        return {
+          status: "rejected",
+          transaction: {
+            getOutput() {
+              return {
+                cellOutput: cell.cellOutput,
+                outputData: cell.outputData,
+              };
+            },
+          },
+        };
+      },
+    } as unknown as ccc.Client;
+    expect(
+      await getIntention(getClient, mockConfig, cell.outPoint.txHash, 0),
+    ).toBeNull();
   });
 });
 
@@ -628,6 +682,58 @@ describe("getIntention status detection", () => {
     const result = await getIntention(mockClient, mockConfig, "0x" + "ee".repeat(32), 99);
     
     expect(result).toBeNull();
+  });
+
+  it("returns null for indexes that CCC OutPoint serialization rejects", async () => {
+    const txHash = "0x" + "ab".repeat(32);
+    // Real CCC throws: non-integers → RangeError; 2**32 → struct.index overflow
+    const cccThrows = [0.5, 1.5, Number.NaN, 2 ** 32, Number.POSITIVE_INFINITY];
+    for (const index of cccThrows) {
+      expect(isValidOutputIndex(index)).toBe(false);
+      expect(() => ccc.OutPoint.from({ txHash, index }).toBytes()).toThrow();
+    }
+    // Negative integers serialize as u32 wrap in CCC, but are still invalid indexes
+    expect(isValidOutputIndex(-1)).toBe(false);
+    expect(() => ccc.OutPoint.from({ txHash, index: -1 }).toBytes()).not.toThrow();
+
+    // A client that would throw if getCellLive were reached with a bad index
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive(outPoint: { txHash: string; index: number }) {
+        // Real CCC path: OutPoint serialization throws before RPC for bad indexes
+        ccc.OutPoint.from(outPoint).toBytes();
+        throw new Error("should not reach RPC for invalid indexes");
+      },
+      async getTransaction() {
+        throw new Error("should not query transaction for invalid indexes");
+      },
+    } as unknown as ccc.Client;
+
+    for (const index of [...cccThrows, -1]) {
+      await expect(getIntention(mockClient, mockConfig, txHash, index)).resolves.toBeNull();
+    }
+
+    // Valid u32 boundary still passes the gate (client may then return null/miss)
+    expect(isValidOutputIndex(0xffffffff)).toBe(true);
+    expect(() =>
+      ccc.OutPoint.from({ txHash, index: 0xffffffff }).toBytes(),
+    ).not.toThrow();
+    await expect(getIntention(mockClient, mockConfig, txHash, 0xffffffff)).rejects.toThrow(
+      /should not reach RPC/,
+    );
+  });
+
+  it("still propagates real RPC errors for valid indexes", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        throw new Error("RPC connection failed");
+      },
+    } as unknown as ccc.Client;
+
+    await expect(
+      getIntention(mockClient, mockConfig, "0x" + "cd".repeat(32), 0),
+    ).rejects.toThrow("RPC connection failed");
   });
 
   it("returns null for a live non-CID lock (e.g. secp wallet cell)", async () => {

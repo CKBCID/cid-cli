@@ -15,7 +15,7 @@ import {
  * Options for timeout reclaim transaction.
  */
 export interface TimeoutReclaimOptions {
-  /** Optional fee rate in shannons per KB (default: network minimum) */
+  /** Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`) */
   feeRate?: bigint;
   /** Optional additional cell deps (e.g. for non-secp user locks).
    * If the user lock is not Secp256k1Blake160, provide its script dep here. */
@@ -330,7 +330,7 @@ async function buildTimeoutReclaimSkeleton(
  * @param signer - CCC Signer that controls the Intention's User Lock
  * @param config - CID lock configuration (same as passed to `reclaimTimeout`)
  * @param intentionCell - The Intention cell to reclaim
- * @param feeRate - Optional fee rate in shannons per KB (default: network fee rate)
+ * @param feeRate - Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`)
  * @param extraCellDeps - Optional extra cell deps, same as `reclaimTimeout` options
  * @returns Estimated fee in shannons
  */

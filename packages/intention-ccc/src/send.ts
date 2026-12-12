@@ -195,9 +195,10 @@ async function buildCompletedIntentionTx(
  * @param config - CID lock configuration
  * @param processTypeHash - Script hash of the Process state cell's TYPE_ID type script (32 bytes hex)
  * @param payloadData - Opaque payload bytes (supplied by Process plugin)
- * @param intentionCapacity - Intention output capacity in shannons (must be > occupied)
+ * @param intentionCapacity - Intention output capacity in shannons
+ *   (CKB: must be strictly > occupied; xUDT: may equal occupied)
  * @param xUdt - Optional xUDT asset (type script + amount)
- * @param feeRate - Optional fee rate in shannons per KB (default: use network minimum)
+ * @param feeRate - Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`)
  * @returns Transaction hash and Intention output location
  *
  * @example

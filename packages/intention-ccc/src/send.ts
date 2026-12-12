@@ -618,27 +618,27 @@ function dfsMinCountValidCover(
   const order = [...candidates].sort((a, b) =>
     a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0,
   );
-  let best: CoverScore | null = null;
+  // Holder so closure assignments stay visible to TypeScript after DFS returns.
+  const state: { best: CoverScore | null } = { best: null };
   const current: UdtCandidate[] = [];
 
   const dfs = (start: number, sum: bigint): void => {
-    if (best && current.length >= best.count) {
+    if (state.best && current.length >= state.best.count) {
       return;
     }
     if (sum >= needed && sum <= XUDT_AMOUNT_MAX) {
       if (!predicate || predicate(current)) {
         const score = scoreCover([...current], preferredKeys);
         if (
-          !best ||
+          !state.best ||
           (predicate
-            ? isBetterFundableCover(score, best)
-            : isBetterSmallCover(score, best))
+            ? isBetterFundableCover(score, state.best)
+            : isBetterSmallCover(score, state.best))
         ) {
-          best = score;
+          state.best = score;
         }
       }
-      // Still try adding more only if we need a different predicate fit; for
-      // min-count covers, longer subsets cannot beat this count.
+      // Longer subsets cannot beat this min-count cover.
       return;
     }
     for (let i = start; i < order.length; i++) {
@@ -647,8 +647,7 @@ function dfsMinCountValidCover(
       if (next > XUDT_AMOUNT_MAX) {
         continue;
       }
-      if (best && current.length + 1 >= best.count && next < needed) {
-        // Even finishing this branch needs ≥ best.count cells
+      if (state.best && current.length + 1 >= state.best.count && next < needed) {
         continue;
       }
       current.push(c);
@@ -658,7 +657,7 @@ function dfsMinCountValidCover(
   };
 
   dfs(0, 0n);
-  return best?.subset ?? null;
+  return state.best?.subset ?? null;
 }
 
 /**

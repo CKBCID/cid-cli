@@ -207,8 +207,11 @@ async function buildCompletedIntentionTx(
  * After `completeInputsByUdt`, drop surplus typed inputs when the change would
  * exceed u128 (`2^128 - 1`) and therefore fail `numLeToBytes(..., 16)`. Keep a
  * covering subset so remaining inputs still fund the Intention amount and the
- * resulting change fits. If no such subset exists, leave inputs unchanged so
- * the subsequent encode throws the overflow error.
+ * resulting change fits. Prefer subsets that retain CKB capacity for the
+ * Intention output and fees (drop the removable surplus with the least capacity
+ * first) — do not prefer a larger token balance over capacity. If no such
+ * subset exists, leave inputs unchanged so the subsequent encode throws the
+ * overflow error.
  */
 async function trimUdtInputsForEncodableChange(
   tx: ccc.Transaction,
@@ -216,7 +219,7 @@ async function trimUdtInputsForEncodableChange(
   type: ccc.Script,
 ): Promise<void> {
   const needed = tx.getOutputsUdtBalance(type);
-  const udtInputs: { index: number; amount: bigint }[] = [];
+  const udtInputs: { index: number; amount: bigint; capacity: bigint }[] = [];
   for (let i = 0; i < tx.inputs.length; i++) {
     const cell = await tx.inputs[i]!.getCell(client);
     if (!cell.cellOutput.type?.eq(type)) {
@@ -225,6 +228,7 @@ async function trimUdtInputsForEncodableChange(
     udtInputs.push({
       index: i,
       amount: decodeXUdtAmount(ccc.bytesFrom(cell.outputData ?? "0x")),
+      capacity: ccc.numFrom(cell.cellOutput.capacity),
     });
   }
 
@@ -244,8 +248,18 @@ async function trimUdtInputsForEncodableChange(
       // Cannot cover `needed` with change <= u128 — leave for encode to fail
       return;
     }
-    // Drop the smallest surplus cell first (keeps a large covering cell when possible)
-    removable.sort((a, b) => (a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0));
+    // Drop least CKB capacity first so the kept subset can still fund capacity
+    // and fees when no plain CKB cells are available. Tie-break by smaller token
+    // amount (prefer keeping a large covering cell when capacity is equal).
+    removable.sort((a, b) => {
+      if (a.capacity !== b.capacity) {
+        return a.capacity < b.capacity ? -1 : 1;
+      }
+      if (a.amount !== b.amount) {
+        return a.amount < b.amount ? -1 : 1;
+      }
+      return 0;
+    });
     const drop = removable[0]!;
     dropIndexes.push(drop.index);
     const idx = remaining.findIndex((u) => u.index === drop.index);

@@ -1068,6 +1068,7 @@ describe("estimateIntentionCost adaptive collection", () => {
   it("trims surplus xUDT inputs so change fits in u128 (max cell + small cell)", async () => {
     // CCC completeInputsByUdt can select [2^128-1, 2] for amount 1 → change 2^128
     // which overflows 16-byte encoding. Drop the surplus cell so change is 2^128-2.
+    // Equal CKB capacity + plain CKB funding: keep the large token cell.
     const lock = ccc.Script.from({
       codeHash: "0x" + "11".repeat(32),
       hashType: "type",
@@ -1149,6 +1150,88 @@ describe("estimateIntentionCost adaptive collection", () => {
     const changeAmount = ccc.udtBalanceFrom(builtTx!.outputsData[changeIdx]!);
     expect(changeAmount).toBe(XUDT_AMOUNT_MAX - 1n);
     expect(estimate).toBe(capacity + (await builtTx!.getFee(client as unknown as ccc.Client)));
+  });
+
+  it("trims surplus xUDT by dropping low-capacity cell so Intention capacity is covered", async () => {
+    // BIG: max tokens / 200 CKB; SMALL: 2 tokens / 1000 CKB; no plain CKB.
+    // Intention needs 300 CKB. Trim must keep SMALL (capacity), not BIG (tokens).
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const bigCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "b1".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_00000000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(XUDT_AMOUNT_MAX, 16)),
+    });
+    const smallCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "b2".repeat(32), index: 0 },
+      cellOutput: { capacity: 1000_00000000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(2n, 16)),
+    });
+    const intentionCapacity = 300_00000000n;
+
+    const { signer, client } = createFundingSigner({
+      cells: [bigCell, smallCell],
+      findCellsYield: [bigCell, smallCell],
+    });
+
+    const xUdt = { typeScript: xUdtType, amount: 1n };
+    let builtTx: ccc.Transaction | undefined;
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    const estimate = await estimateIntentionCost(
+      signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      intentionCapacity,
+      xUdt,
+      1000n,
+    );
+    await expect(
+      sendIntention(
+        sendSigner,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      ),
+    ).resolves.toBeDefined();
+
+    expect(builtTx).toBeDefined();
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === smallCell.outPoint.txHash,
+      ),
+    ).toBe(true);
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === bigCell.outPoint.txHash,
+      ),
+    ).toBe(false);
+    const changeOut = builtTx!.outputs.find((o) => o.type?.eq(xUdtType) && o.lock.eq(lock));
+    expect(changeOut).toBeDefined();
+    const changeIdx = builtTx!.outputs.indexOf(changeOut!);
+    expect(ccc.udtBalanceFrom(builtTx!.outputsData[changeIdx]!)).toBe(1n);
+    expect(estimate).toBe(
+      intentionCapacity + (await builtTx!.getFee(client as unknown as ccc.Client)),
+    );
   });
 
   it("resolves delegated signer methods at access time after the funding adapter is created", async () => {

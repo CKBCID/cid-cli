@@ -714,18 +714,21 @@ function topByCapacity(cells: UdtCandidate[], limit: number): UdtCandidate[] {
 }
 
 /**
- * Order-independent focus set: highest-capacity cells overall, plus the top
- * few by capacity from every amount group (so mixed covers are not dropped
- * when many low-cap pads dominate the wallet).
+ * Order-independent focus set that preserves amount diversity.
+ *
+ * High-capacity pads must not displace lower-capacity cells of distinct
+ * amounts: those can be the only valid small cover. Fill by round-robin across
+ * amount groups (largest amounts first), then with global top capacity — never
+ * by re-trimming the mixed set down to pure capacity rank.
  */
 function buildFocusedSearchPool(
   pool: UdtCandidate[],
   limit: number = UDT_FOCUS_POOL_LIMIT,
 ): UdtCandidate[] {
-  const selected = new Map<string, UdtCandidate>();
-  for (const c of topByCapacity(pool, limit)) {
-    selected.set(c.key, c);
+  if (pool.length <= limit) {
+    return topByCapacity(pool, pool.length);
   }
+
   const byAmount = new Map<string, UdtCandidate[]>();
   for (const c of pool) {
     const key = c.amount.toString();
@@ -736,18 +739,49 @@ function buildFocusedSearchPool(
       byAmount.set(key, [c]);
     }
   }
-  for (const group of byAmount.values()) {
-    for (const c of topByCapacity(group, UDT_FOCUS_PER_AMOUNT)) {
-      selected.set(c.key, c);
+
+  // Prefer larger amounts — they form small covers; pads (amount 1) come last.
+  const groups = [...byAmount.values()].sort((a, b) => {
+    const aa = a[0]!.amount;
+    const ba = b[0]!.amount;
+    if (aa !== ba) {
+      return aa > ba ? -1 : 1;
+    }
+    return 0;
+  });
+
+  const rankedGroups = groups.map((g) => topByCapacity(g, g.length));
+  const selected = new Map<string, UdtCandidate>();
+
+  for (let quota = 1; quota <= UDT_FOCUS_PER_AMOUNT; quota++) {
+    for (const ranked of rankedGroups) {
+      if (selected.size >= limit) {
+        break;
+      }
+      const next = ranked[quota - 1];
+      if (next) {
+        selected.set(next.key, next);
+      }
+    }
+    if (selected.size >= limit) {
+      break;
     }
   }
-  return topByCapacity([...selected.values()], limit);
+
+  for (const c of topByCapacity(pool, pool.length)) {
+    if (selected.size >= limit) {
+      break;
+    }
+    selected.set(c.key, c);
+  }
+
+  return topByCapacity([...selected.values()], selected.size);
 }
 
 /**
  * All combinations of exactly `size` cells (3–5) with aggregate in
- * `[needed, MAX]` that pass `predicate`. Operates on a capacity-focused pool
- * so large wallets stay bounded and order-independent.
+ * `[needed, MAX]` that pass `predicate`. Operates on an amount-preserving
+ * focused pool so large wallets stay bounded and order-independent.
  */
 function findFixedSizeCover(
   pool: UdtCandidate[],
@@ -756,7 +790,7 @@ function findFixedSizeCover(
   size: 3 | 4 | 5,
   predicate?: (subset: UdtCandidate[]) => boolean,
 ): UdtCandidate[] | null {
-  const searchPool = topByCapacity(
+  const searchPool = buildFocusedSearchPool(
     pool,
     Math.min(pool.length, UDT_FIXED_SIZE_LIMITS[size]),
   );
@@ -811,13 +845,86 @@ function findFixedSizeCover(
 }
 
 /**
+ * Search fixed sizes 3–5 then bounded DFS on `searchPool`. Returns best cover,
+ * or `{ subset: null, exhausted: true }` when the pool was fully explored with
+ * no cover, or `{ subset: null, exhausted: false }` when the budget ran out.
+ */
+function searchFixedThenDfs(
+  searchPool: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+  predicate: ((subset: UdtCandidate[]) => boolean) | undefined,
+  best: CoverScore | null,
+): { best: CoverScore | null; exhausted: boolean } {
+  let current = best;
+  for (const k of [3, 4, 5] as const) {
+    if (current && current.count < k) {
+      continue;
+    }
+    current = considerCoverCandidate(
+      current,
+      findFixedSizeCover(searchPool, needed, preferredKeys, k, predicate),
+      preferredKeys,
+      predicate,
+    );
+  }
+  if (current) {
+    return { best: current, exhausted: true };
+  }
+
+  const soft = dfsMinCountValidCover(
+    searchPool,
+    needed,
+    preferredKeys,
+    predicate,
+    UDT_DFS_VISIT_BUDGET,
+  );
+  if (soft.subset) {
+    return {
+      best: scoreCover(soft.subset, preferredKeys),
+      exhausted: soft.completed,
+    };
+  }
+  if (soft.completed) {
+    return { best: null, exhausted: true };
+  }
+  if (searchPool.length <= 24) {
+    const ex = exhaustiveMinCountValidCover(
+      searchPool,
+      needed,
+      preferredKeys,
+      predicate,
+    );
+    return {
+      best: ex ? scoreCover(ex, preferredKeys) : null,
+      exhausted: true,
+    };
+  }
+  const hard = dfsMinCountValidCover(
+    searchPool,
+    needed,
+    preferredKeys,
+    predicate,
+    UDT_DFS_COMPLETE_BUDGET,
+  );
+  if (hard.subset) {
+    return {
+      best: scoreCover(hard.subset, preferredKeys),
+      exhausted: hard.completed,
+    };
+  }
+  return { best: null, exhausted: hard.completed };
+}
+
+/**
  * Find a minimum-count u128-valid cover of 3+ cells.
  *
  * Equal-amount groups are a candidate only — they must not hide a smaller or
  * same-size mixed cover. For n≤20, exhaustive search wins. For larger pools,
- * a capacity-focused fixed-size search (k=3..5) finds mixed covers independent
- * of candidate order without full O(n^k) over the whole wallet. DFS is a last
- * resort on the focused pool. Inconclusive search throws rather than returning null.
+ * an amount-preserving focused fixed-size search (k=3..5) finds mixed covers
+ * independent of candidate order without full O(n^k) over the whole wallet.
+ * If the reduced pool finds nothing, an expanded focus is tried before
+ * fail-closed — a subset miss must not claim the wallet is unfundable.
  */
 function findMinCountValidCover(
   candidates: UdtCandidate[],
@@ -848,58 +955,55 @@ function findMinCountValidCover(
     return best?.subset ?? null;
   }
 
-  const focused = buildFocusedSearchPool(pool);
   // Search k even when best.count === k so same-size mixed covers are compared.
   // Skip only when we already have a strictly smaller cover.
-  for (const k of [3, 4, 5] as const) {
-    if (best && best.count < k) {
-      continue;
-    }
-    best = considerCoverCandidate(
-      best,
-      findFixedSizeCover(focused, needed, preferredKeys, k, predicate),
-      preferredKeys,
-      predicate,
-    );
-  }
+  const focused = buildFocusedSearchPool(pool);
+  const primary = searchFixedThenDfs(
+    focused,
+    needed,
+    preferredKeys,
+    predicate,
+    best,
+  );
+  best = primary.best;
   if (best) {
     return best.subset;
   }
 
-  const soft = dfsMinCountValidCover(
-    focused,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_VISIT_BUDGET,
-  );
-  if (soft.subset) {
-    return soft.subset;
-  }
-  if (soft.completed) {
+  // Reduced pool found nothing. Only treat that as impossible when it held
+  // every candidate; otherwise expand the focus and search again.
+  if (primary.exhausted && focused.length >= pool.length) {
     return null;
   }
-  if (focused.length <= 24) {
-    return exhaustiveMinCountValidCover(
-      focused,
+
+  const expandedLimit = Math.min(
+    pool.length,
+    Math.max(UDT_FOCUS_POOL_LIMIT * 2, focused.length + 1),
+  );
+  const expanded = buildFocusedSearchPool(pool, expandedLimit);
+  if (expanded.length > focused.length) {
+    const secondary = searchFixedThenDfs(
+      expanded,
       needed,
       preferredKeys,
       predicate,
+      null,
     );
+    if (secondary.best) {
+      return secondary.best.subset;
+    }
+    if (secondary.exhausted && expanded.length >= pool.length) {
+      return null;
+    }
+    if (!secondary.exhausted) {
+      throw new Error(
+        `xUDT input selection search exceeded bounds without finding a u128-valid ` +
+          `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
+      );
+    }
   }
-  const hard = dfsMinCountValidCover(
-    focused,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_COMPLETE_BUDGET,
-  );
-  if (hard.subset) {
-    return hard.subset;
-  }
-  if (hard.completed) {
-    return null;
-  }
+
+  // Still exhausted on a proper subset — cannot prove impossibility; fail closed.
   throw new Error(
     `xUDT input selection search exceeded bounds without finding a u128-valid ` +
       `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,

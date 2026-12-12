@@ -1967,6 +1967,7 @@ describe("estimateIntentionCost adaptive collection", () => {
     );
     expect(inputSum).toBe(XUDT_AMOUNT_MAX);
     expect(inputSum).toBeLessThanOrEqual(XUDT_AMOUNT_MAX);
+    expect(builtTx!.inputs.length).toBe(3);
     for (const h of highCells) {
       expect(
         builtTx!.inputs.some((i) => i.previousOutput.txHash === h.outPoint.txHash),
@@ -2181,6 +2182,331 @@ describe("estimateIntentionCost adaptive collection", () => {
     expect(estimate).toBe(
       intentionCapacity + (await builtTx!.getFee(client as unknown as ccc.Client)),
     );
+  });
+
+  it("selects a 4-cell mixed cover instead of a bloated pad set, both orders", async () => {
+    // Minimum cover is 4 mixed cells; 200 amount-1 pads must not yield a huge
+    // order-dependent fundable superset when they appear first.
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const mixed = [
+      { amount: 40n, id: "a0" },
+      { amount: 30n, id: "b0" },
+      { amount: 20n, id: "c0" },
+      { amount: 10n, id: "d0" },
+    ].map(({ amount, id }) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + id + "0".repeat(62)).slice(0, 66) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 50_000_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(amount, 16)),
+      }),
+    );
+    const pads = Array.from({ length: 200 }, (_, i) => {
+      const hex = (i + 1).toString(16).padStart(3, "0");
+      return ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + hex.repeat(22)).slice(0, 66) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 144_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(1n, 16)),
+      });
+    });
+    const intentionCapacity = 99_900_00000000n;
+    for (const allCells of [
+      [...mixed, ...pads],
+      [...pads, ...mixed],
+    ]) {
+      const { signer, client } = createFundingSigner({
+        cells: allCells,
+        findCellsYield: allCells,
+      });
+      const xUdt = { typeScript: xUdtType, amount: 100n };
+      let builtTx: ccc.Transaction | undefined;
+      const sendSigner = {
+        ...signer,
+        client,
+        async sendTransaction(txLike: ccc.TransactionLike) {
+          builtTx = ccc.Transaction.from(txLike);
+          return "0x" + "aa".repeat(32);
+        },
+      } as unknown as ccc.Signer;
+
+      const estimate = await estimateIntentionCost(
+        signer,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      );
+      await expect(
+        sendIntention(
+          sendSigner,
+          mockConfig,
+          processTypeHash,
+          payload,
+          intentionCapacity,
+          xUdt,
+          1000n,
+        ),
+      ).resolves.toBeDefined();
+
+      expect(builtTx).toBeDefined();
+      const udtInputs = builtTx!.inputs.filter((i) =>
+        allCells.some((c) => c.outPoint.txHash === i.previousOutput.txHash),
+      );
+      expect(udtInputs.length).toBe(4);
+      for (const m of mixed) {
+        expect(
+          udtInputs.some((i) => i.previousOutput.txHash === m.outPoint.txHash),
+        ).toBe(true);
+      }
+      const inputSum = await builtTx!.getInputsUdtBalance(
+        client as unknown as ccc.Client,
+        xUdtType,
+      );
+      expect(inputSum).toBe(100n);
+      expect(estimate).toBe(
+        intentionCapacity + (await builtTx!.getFee(client as unknown as ccc.Client)),
+      );
+    }
+  });
+
+  it("prefers 4- and 5-cell mixed covers over larger equal-amount covers", async () => {
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const intentionCapacity = 500_00000000n;
+
+    const run = async (
+      equalAmount: bigint,
+      equalCount: number,
+      mixedAmounts: bigint[],
+      padCount: number,
+    ) => {
+      const equalCells = Array.from({ length: equalCount }, (_, i) =>
+        ccc.Cell.from({
+          outPoint: {
+            txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32),
+            index: 0,
+          },
+          cellOutput: { capacity: 2000_00000000n, lock, type: xUdtType },
+          outputData: ccc.hexFrom(ccc.numLeToBytes(equalAmount, 16)),
+        }),
+      );
+      const mixed = mixedAmounts.map((amount, i) =>
+        ccc.Cell.from({
+          outPoint: {
+            txHash: ("0x" + (10 + i).toString(16).padStart(2, "0") + "f".repeat(62)).slice(
+              0,
+              66,
+            ) as `0x${string}`,
+            index: 0,
+          },
+          cellOutput: { capacity: 2000_00000000n, lock, type: xUdtType },
+          outputData: ccc.hexFrom(ccc.numLeToBytes(amount, 16)),
+        }),
+      );
+      const pads = Array.from({ length: padCount }, (_, i) => {
+        const hex = (i + 50).toString(16).padStart(3, "0");
+        return ccc.Cell.from({
+          outPoint: {
+            txHash: ("0x" + hex.repeat(22)).slice(0, 66) as `0x${string}`,
+            index: 0,
+          },
+          cellOutput: { capacity: 144_00000000n, lock, type: xUdtType },
+          outputData: ccc.hexFrom(ccc.numLeToBytes(1n, 16)),
+        });
+      });
+      const allOrders = [
+        [...equalCells, ...mixed, ...pads],
+        [...pads, ...mixed, ...equalCells],
+      ];
+      for (const allCells of allOrders) {
+        const { signer, client } = createFundingSigner({
+          cells: allCells,
+          findCellsYield: allCells,
+        });
+        const xUdt = { typeScript: xUdtType, amount: 100n };
+        let builtTx: ccc.Transaction | undefined;
+        const sendSigner = {
+          ...signer,
+          client,
+          async sendTransaction(txLike: ccc.TransactionLike) {
+            builtTx = ccc.Transaction.from(txLike);
+            return "0x" + "aa".repeat(32);
+          },
+        } as unknown as ccc.Signer;
+
+        const estimate = await estimateIntentionCost(
+          signer,
+          mockConfig,
+          processTypeHash,
+          payload,
+          intentionCapacity,
+          xUdt,
+          1000n,
+        );
+        await sendIntention(
+          sendSigner,
+          mockConfig,
+          processTypeHash,
+          payload,
+          intentionCapacity,
+          xUdt,
+          1000n,
+        );
+        expect(builtTx).toBeDefined();
+        const udtInputs = builtTx!.inputs.filter((i) =>
+          allCells.some((c) => c.outPoint.txHash === i.previousOutput.txHash),
+        );
+        // Prefer any cover of size |mixed| over the larger equal-amount cover.
+        expect(udtInputs.length).toBe(mixed.length);
+        expect(udtInputs.length).toBeLessThan(equalCount);
+        const needed = 100n;
+        const inputSum = udtInputs.reduce((s, i) => {
+          const cell = allCells.find(
+            (c) => c.outPoint.txHash === i.previousOutput.txHash,
+          )!;
+          return s + ccc.numFromBytes(cell.outputData);
+        }, 0n);
+        expect(inputSum >= needed).toBe(true);
+        expect(estimate).toBe(
+          intentionCapacity +
+            (await builtTx!.getFee(client as unknown as ccc.Client)),
+        );
+      }
+    };
+
+    // 5×20 equal vs 4 mixed; n = 5+4+45 = 54 > 48
+    await run(20n, 5, [41n, 29n, 19n, 11n], 45);
+    // 10×10 equal vs 5 mixed
+    await run(10n, 10, [30n, 25n, 20n, 15n, 10n], 30);
+  });
+
+  it("compares same-size mixed triples with equal-amount triples when n > 20", async () => {
+    // Equal 30×3 is fundable; mixed 50+30+20 must still be considered (same count).
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const equalCells = [0, 1, 2].map((i) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32),
+          index: 0,
+        },
+        cellOutput: { capacity: 2000_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(30n, 16)),
+      }),
+    );
+    const mixed = [
+      { amount: 50n, id: "aa" },
+      { amount: 30n, id: "bb" },
+      { amount: 20n, id: "cc" },
+    ].map(({ amount, id }) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + id + "0".repeat(62)).slice(0, 66) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 2000_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(amount, 16)),
+      }),
+    );
+    const pads = Array.from({ length: 25 }, (_, i) => {
+      const hex = (i + 20).toString(16).padStart(3, "0");
+      return ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + hex.repeat(22)).slice(0, 66) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 144_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(1n, 16)),
+      });
+    });
+    const intentionCapacity = 500_00000000n;
+    for (const allCells of [
+      [...equalCells, ...mixed, ...pads],
+      [...pads, ...mixed, ...equalCells],
+    ]) {
+      const { signer, client } = createFundingSigner({
+        cells: allCells,
+        findCellsYield: allCells,
+      });
+      const xUdt = { typeScript: xUdtType, amount: 90n };
+      let builtTx: ccc.Transaction | undefined;
+      const sendSigner = {
+        ...signer,
+        client,
+        async sendTransaction(txLike: ccc.TransactionLike) {
+          builtTx = ccc.Transaction.from(txLike);
+          return "0x" + "aa".repeat(32);
+        },
+      } as unknown as ccc.Signer;
+
+      const estimate = await estimateIntentionCost(
+        signer,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      );
+      await sendIntention(
+        sendSigner,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      );
+      expect(builtTx).toBeDefined();
+      const udtInputs = builtTx!.inputs.filter((i) =>
+        allCells.some((c) => c.outPoint.txHash === i.previousOutput.txHash),
+      );
+      expect(udtInputs.length).toBe(3);
+      const gotHashes = udtInputs.map((i) => i.previousOutput.txHash).sort();
+      const equalHashes = equalCells.map((e) => e.outPoint.txHash).sort();
+      const mixedHashes = mixed.map((m) => m.outPoint.txHash).sort();
+      // Same-size comparison ran: either exact equal (preferred: less surplus)
+      // or the mixed triple — never a bloated pad set.
+      const isEqual = JSON.stringify(gotHashes) === JSON.stringify(equalHashes);
+      const isMixed = JSON.stringify(gotHashes) === JSON.stringify(mixedHashes);
+      expect(isEqual || isMixed).toBe(true);
+      expect(estimate).toBe(
+        intentionCapacity +
+          (await builtTx!.getFee(client as unknown as ccc.Client)),
+      );
+    }
   });
 
   it("bounds search time when capacity funding is proven impossible", async () => {

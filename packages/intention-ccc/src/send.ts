@@ -520,7 +520,7 @@ function scoreCover(
   preferredKeys: Set<string>,
 ): CoverScore {
   return {
-    subset,
+    subset: subset.slice(),
     count: subset.length,
     pref: subset.reduce(
       (n, c) => n + (preferredKeys.has(c.key) ? 1 : 0),
@@ -548,11 +548,13 @@ function isBetterFundableCover(a: CoverScore, b: CoverScore): boolean {
   if (a.count !== b.count) {
     return a.count < b.count;
   }
-  if (a.pref !== b.pref) {
-    return a.pref > b.pref;
-  }
+  // Capacity before CCC-selection preference — a low-cap cell that CCC picked
+  // must not beat a higher-cap mixed/equal cover of the same size.
   if (a.capacity !== b.capacity) {
     return a.capacity > b.capacity;
+  }
+  if (a.pref !== b.pref) {
+    return a.pref > b.pref;
   }
   return a.amount < b.amount;
 }
@@ -688,24 +690,78 @@ function considerCoverCandidate(
   return best;
 }
 
+/** Cap focused enumeration so large wallets stay fast and order-independent. */
+const UDT_FOCUS_POOL_LIMIT = 64;
+const UDT_FOCUS_PER_AMOUNT = 6;
+const UDT_FIXED_SIZE_LIMITS: Record<3 | 4 | 5, number> = {
+  3: 64,
+  4: 48,
+  5: 36,
+};
+
+function topByCapacity(cells: UdtCandidate[], limit: number): UdtCandidate[] {
+  return [...cells]
+    .sort((a, b) => {
+      if (a.capacity !== b.capacity) {
+        return a.capacity > b.capacity ? -1 : 1;
+      }
+      if (a.amount !== b.amount) {
+        return a.amount > b.amount ? -1 : 1;
+      }
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    })
+    .slice(0, limit);
+}
+
 /**
- * All combinations of exactly `size` cells (size 3 or 4) with aggregate in
- * `[needed, MAX]` that pass `predicate`. O(n^size) but order-independent and
- * bounded for wallet-scale n (n≈200 → ~8e6 triples).
+ * Order-independent focus set: highest-capacity cells overall, plus the top
+ * few by capacity from every amount group (so mixed covers are not dropped
+ * when many low-cap pads dominate the wallet).
+ */
+function buildFocusedSearchPool(
+  pool: UdtCandidate[],
+  limit: number = UDT_FOCUS_POOL_LIMIT,
+): UdtCandidate[] {
+  const selected = new Map<string, UdtCandidate>();
+  for (const c of topByCapacity(pool, limit)) {
+    selected.set(c.key, c);
+  }
+  const byAmount = new Map<string, UdtCandidate[]>();
+  for (const c of pool) {
+    const key = c.amount.toString();
+    const group = byAmount.get(key);
+    if (group) {
+      group.push(c);
+    } else {
+      byAmount.set(key, [c]);
+    }
+  }
+  for (const group of byAmount.values()) {
+    for (const c of topByCapacity(group, UDT_FOCUS_PER_AMOUNT)) {
+      selected.set(c.key, c);
+    }
+  }
+  return topByCapacity([...selected.values()], limit);
+}
+
+/**
+ * All combinations of exactly `size` cells (3–5) with aggregate in
+ * `[needed, MAX]` that pass `predicate`. Operates on a capacity-focused pool
+ * so large wallets stay bounded and order-independent.
  */
 function findFixedSizeCover(
   pool: UdtCandidate[],
   needed: bigint,
   preferredKeys: Set<string>,
-  size: 3 | 4,
+  size: 3 | 4 | 5,
   predicate?: (subset: UdtCandidate[]) => boolean,
 ): UdtCandidate[] | null {
-  const n = pool.length;
+  const searchPool = topByCapacity(
+    pool,
+    Math.min(pool.length, UDT_FIXED_SIZE_LIMITS[size]),
+  );
+  const n = searchPool.length;
   if (n < size) {
-    return null;
-  }
-  // Quads are O(n^4); only use for modest pools (equal-amount handles large equal quads).
-  if (size === 4 && n > 48) {
     return null;
   }
   const state: { best: CoverScore | null } = { best: null };
@@ -732,48 +788,36 @@ function findFixedSizeCover(
     );
   };
 
-  if (size === 3) {
-    for (let i = 0; i < n - 2; i++) {
-      for (let j = i + 1; j < n - 1; j++) {
-        const sum2 = pool[i]!.amount + pool[j]!.amount;
-        if (sum2 > XUDT_AMOUNT_MAX) {
-          continue;
-        }
-        for (let k = j + 1; k < n; k++) {
-          accept([pool[i]!, pool[j]!, pool[k]!]);
-        }
-      }
+  const dfsSize = (start: number, chosen: UdtCandidate[], sum: bigint): void => {
+    if (chosen.length === size) {
+      // Copy — `chosen` is mutated by backtracking after we return.
+      accept(chosen.slice());
+      return;
     }
-  } else {
-    for (let i = 0; i < n - 3; i++) {
-      for (let j = i + 1; j < n - 2; j++) {
-        const sum2 = pool[i]!.amount + pool[j]!.amount;
-        if (sum2 > XUDT_AMOUNT_MAX) {
-          continue;
-        }
-        for (let k = j + 1; k < n - 1; k++) {
-          const sum3 = sum2 + pool[k]!.amount;
-          if (sum3 > XUDT_AMOUNT_MAX) {
-            continue;
-          }
-          for (let l = k + 1; l < n; l++) {
-            accept([pool[i]!, pool[j]!, pool[k]!, pool[l]!]);
-          }
-        }
+    for (let i = start; i < n; i++) {
+      const c = searchPool[i]!;
+      const next = sum + c.amount;
+      if (next > XUDT_AMOUNT_MAX) {
+        continue;
       }
+      chosen.push(c);
+      dfsSize(i + 1, chosen, next);
+      chosen.pop();
     }
-  }
+  };
+
+  dfsSize(0, [], 0n);
   return state.best?.subset ?? null;
 }
 
 /**
  * Find a minimum-count u128-valid cover of 3+ cells.
  *
- * Equal-amount groups are a candidate only — they must not hide a smaller mixed
- * cover. For n≤20, exhaustive search wins. For larger pools, bounded fixed-size
- * enumeration (triples, then quads if needed) finds mixed covers independent of
- * candidate order; DFS is a last resort. Inconclusive search throws rather than
- * returning null.
+ * Equal-amount groups are a candidate only — they must not hide a smaller or
+ * same-size mixed cover. For n≤20, exhaustive search wins. For larger pools,
+ * a capacity-focused fixed-size search (k=3..5) finds mixed covers independent
+ * of candidate order without full O(n^k) over the whole wallet. DFS is a last
+ * resort on the focused pool. Inconclusive search throws rather than returning null.
  */
 function findMinCountValidCover(
   candidates: UdtCandidate[],
@@ -804,19 +848,16 @@ function findMinCountValidCover(
     return best?.subset ?? null;
   }
 
-  // Prefer a 3-cell mixed cover over a larger equal-amount cover when both work.
-  if (!best || best.count > 3) {
+  const focused = buildFocusedSearchPool(pool);
+  // Search k even when best.count === k so same-size mixed covers are compared.
+  // Skip only when we already have a strictly smaller cover.
+  for (const k of [3, 4, 5] as const) {
+    if (best && best.count < k) {
+      continue;
+    }
     best = considerCoverCandidate(
       best,
-      findFixedSizeCover(pool, needed, preferredKeys, 3, predicate),
-      preferredKeys,
-      predicate,
-    );
-  }
-  if (!best || best.count > 4) {
-    best = considerCoverCandidate(
-      best,
-      findFixedSizeCover(pool, needed, preferredKeys, 4, predicate),
+      findFixedSizeCover(focused, needed, preferredKeys, k, predicate),
       preferredKeys,
       predicate,
     );
@@ -826,7 +867,7 @@ function findMinCountValidCover(
   }
 
   const soft = dfsMinCountValidCover(
-    pool,
+    focused,
     needed,
     preferredKeys,
     predicate,
@@ -838,16 +879,16 @@ function findMinCountValidCover(
   if (soft.completed) {
     return null;
   }
-  if (pool.length <= 24) {
+  if (focused.length <= 24) {
     return exhaustiveMinCountValidCover(
-      pool,
+      focused,
       needed,
       preferredKeys,
       predicate,
     );
   }
   const hard = dfsMinCountValidCover(
-    pool,
+    focused,
     needed,
     preferredKeys,
     predicate,

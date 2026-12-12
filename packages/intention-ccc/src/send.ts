@@ -177,10 +177,16 @@ async function buildCompletedIntentionTx(
     const xUdtType = ccc.Script.from(xUdt.typeScript);
     await tx.completeInputsByUdt(fundingSigner, xUdtType, 0n);
 
-    // Refine CCC's UDT selection: aggregate inputs/change must fit u128 (xUDT
-    // script overflow checks), prefer CKB capacity, and consider other live
-    // same-type cells CCC stopped before collecting.
-    await selectUdtInputsForSendableTx(tx, client, fundingSigner, xUdtType);
+    // Refine CCC's UDT selection: keep a small CCC-like subset when u128-valid
+    // and fundable; expand with other live same-type cells only for capacity.
+    await selectUdtInputsForSendableTx(
+      tx,
+      client,
+      fundingSigner,
+      xUdtType,
+      userLockScript,
+      intentionCapacity,
+    );
 
     const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdtType);
     const outputsUdtBalance = tx.getOutputsUdtBalance(xUdtType);
@@ -215,25 +221,43 @@ function udtOutPointKey(txHash: string, index: number | bigint): string {
   return `${txHash}#${Number(index)}`;
 }
 
+function sumUdtAmounts(cells: UdtCandidate[]): bigint {
+  return cells.reduce((acc, c) => acc + c.amount, 0n);
+}
+
+function sumUdtCapacities(cells: UdtCandidate[]): bigint {
+  return cells.reduce((acc, c) => acc + c.capacity, 0n);
+}
+
+function isUdtAggregateValid(cells: UdtCandidate[], needed: bigint): boolean {
+  const sum = sumUdtAmounts(cells);
+  return sum >= needed && sum <= XUDT_AMOUNT_MAX;
+}
+
+/** Conservative fee headroom when judging whether a UDT subset can fund the tx. */
+const UDT_FUNDING_FEE_PAD = 100_000_000n; // 1 CKB
+
 /**
- * After `completeInputsByUdt`, choose a subset of live same-type xUDT cells that:
- * - covers the Intention token amount
- * - keeps the aggregate input sum (and therefore change) within u128 — the
- *   production xUDT script rejects sums of `2^128`
- * - prefers CKB capacity so Intention capacity / fees can be funded when no
- *   plain CKB cells exist (also considers live cells CCC did not select)
+ * After `completeInputsByUdt`, refine live same-type xUDT inputs so that:
+ * - the aggregate input sum (and change) stays within u128
+ * - the subset stays small / CCC-like when that is fundable
+ * - capacity-rich cells CCC skipped are added only when needed for capacity/fees
  *
- * Spent cached cells are skipped via `fundingSigner.findCells`. If no valid
- * subset exists, throws a clear error instead of building a script-rejected tx.
+ * Considers every live candidate (no first-N cutoff). Spent cached cells are
+ * skipped via `fundingSigner.findCells`. If no u128-valid covering subset
+ * exists, throws instead of building a script-rejected transaction.
  */
 async function selectUdtInputsForSendableTx(
   tx: ccc.Transaction,
   client: ccc.Client,
   fundingSigner: ccc.Signer,
   type: ccc.Script,
+  userLockScript: ccc.Script,
+  intentionCapacity: bigint,
 ): Promise<void> {
   const needed = tx.getOutputsUdtBalance(type);
-  const byKey = new Map<string, UdtCandidate>();
+  const selected: UdtCandidate[] = [];
+  const selectedKeys = new Set<string>();
 
   for (const input of tx.inputs) {
     const cell = await input.getCell(client);
@@ -244,7 +268,8 @@ async function selectUdtInputsForSendableTx(
       input.previousOutput.txHash,
       input.previousOutput.index,
     );
-    byKey.set(key, {
+    selectedKeys.add(key);
+    selected.push({
       cell,
       amount: decodeXUdtAmount(ccc.bytesFrom(cell.outputData ?? "0x")),
       capacity: ccc.numFrom(cell.cellOutput.capacity),
@@ -252,8 +277,7 @@ async function selectUdtInputsForSendableTx(
     });
   }
 
-  // Include other live same-type cells the signer controls (CCC often stops
-  // after two covering inputs and never sees a later capacity-rich cell).
+  const extras: UdtCandidate[] = [];
   const scriptSize = type.occupiedSize;
   for await (const cell of fundingSigner.findCells({
     script: type,
@@ -264,10 +288,10 @@ async function selectUdtInputsForSendableTx(
       continue;
     }
     const key = udtOutPointKey(cell.outPoint.txHash, cell.outPoint.index);
-    if (byKey.has(key)) {
+    if (selectedKeys.has(key)) {
       continue;
     }
-    byKey.set(key, {
+    extras.push({
       cell,
       amount: decodeXUdtAmount(ccc.bytesFrom(cell.outputData ?? "0x")),
       capacity: ccc.numFrom(cell.cellOutput.capacity),
@@ -275,12 +299,22 @@ async function selectUdtInputsForSendableTx(
     });
   }
 
-  const candidates = [...byKey.values()];
-  if (candidates.length === 0) {
+  const all = [...selected, ...extras];
+  if (all.length === 0) {
     // No UDT inputs to refine (e.g. tests that stub completeInputsByUdt)
     return;
   }
-  const chosen = pickBestUdtSubset(candidates, needed);
+
+  // Prefer CCC's selection when it already satisfies the u128 aggregate rule.
+  let chosen: UdtCandidate[] | null = null;
+  if (selected.length > 0 && isUdtAggregateValid(selected, needed)) {
+    chosen = selected;
+  } else {
+    chosen =
+      findSmallValidUdtSubset(selected, needed, selectedKeys) ??
+      findSmallValidUdtSubset(all, needed, selectedKeys);
+  }
+
   if (!chosen) {
     throw new Error(
       `Unable to select xUDT inputs that cover amount ${needed} while keeping ` +
@@ -289,6 +323,247 @@ async function selectUdtInputsForSendableTx(
     );
   }
 
+  const plainCkb = await sumPlainCkbCapacity(fundingSigner);
+  const changeOccupied =
+    sumUdtAmounts(chosen) > needed
+      ? occupiedCapacity(userLockScript, type, 16)
+      : 0n;
+  const required =
+    intentionCapacity + changeOccupied + UDT_FUNDING_FEE_PAD;
+
+  if (sumUdtCapacities(chosen) + plainCkb < required) {
+    const minUdtCapacity =
+      required > plainCkb ? required - plainCkb : 0n;
+    const upgraded = findCapacitySufficientUdtSubset(
+      all,
+      needed,
+      minUdtCapacity,
+      selectedKeys,
+    );
+    if (upgraded) {
+      chosen = upgraded;
+    }
+    // else keep `chosen` and let completeInputsByCapacity / completeFeeBy fail
+  }
+
+  await applyUdtInputSubset(tx, client, type, chosen);
+}
+
+async function sumPlainCkbCapacity(fundingSigner: ccc.Signer): Promise<bigint> {
+  let total = 0n;
+  for await (const cell of fundingSigner.findCells({
+    scriptLenRange: [0, 1],
+    outputDataLenRange: [0, 1],
+  })) {
+    if (cell.cellOutput.type) {
+      continue;
+    }
+    total += ccc.numFrom(cell.cellOutput.capacity);
+  }
+  return total;
+}
+
+/**
+ * Small covering subset with aggregate in `[needed, XUDT_AMOUNT_MAX]`.
+ * Prefers fewest cells; among ties, CCC-selected cells and larger token amounts.
+ * Scans all candidates (singles, then pairs, then greedy) — no first-N cutoff.
+ */
+function findSmallValidUdtSubset(
+  candidates: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+): UdtCandidate[] | null {
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  const singles = candidates.filter(
+    (c) => c.amount >= needed && c.amount <= XUDT_AMOUNT_MAX,
+  );
+  if (singles.length > 0) {
+    return [pickPreferredUdtCell(singles, preferredKeys)];
+  }
+
+  // Pairs — O(n^2), fine for wallet-scale cell counts
+  let bestPair: UdtCandidate[] | null = null;
+  let bestPref = -1;
+  let bestAmount = -1n;
+  for (let i = 0; i < candidates.length; i++) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const a = candidates[i]!;
+      const b = candidates[j]!;
+      const sum = a.amount + b.amount;
+      if (sum < needed || sum > XUDT_AMOUNT_MAX) {
+        continue;
+      }
+      const pref =
+        (preferredKeys.has(a.key) ? 1 : 0) + (preferredKeys.has(b.key) ? 1 : 0);
+      if (
+        !bestPair ||
+        pref > bestPref ||
+        (pref === bestPref && sum > bestAmount)
+      ) {
+        bestPair = [a, b];
+        bestPref = pref;
+        bestAmount = sum;
+        if (pref === 2) {
+          return bestPair;
+        }
+      }
+    }
+  }
+  if (bestPair) {
+    return bestPair;
+  }
+
+  return greedyCoverUdtSubset(candidates, needed);
+}
+
+function pickPreferredUdtCell(
+  cells: UdtCandidate[],
+  preferredKeys: Set<string>,
+): UdtCandidate {
+  const preferred = cells.filter((c) => preferredKeys.has(c.key));
+  const pool = preferred.length > 0 ? preferred : cells;
+  return pool.reduce((best, c) => {
+    if (c.amount !== best.amount) {
+      return c.amount > best.amount ? c : best;
+    }
+    if (c.capacity !== best.capacity) {
+      return c.capacity > best.capacity ? c : best;
+    }
+    return best;
+  });
+}
+
+/**
+ * Greedy cover when 3+ cells are required: repeatedly add the cell that most
+ * progresses toward `needed` without exceeding u128.
+ */
+function greedyCoverUdtSubset(
+  candidates: UdtCandidate[],
+  needed: bigint,
+): UdtCandidate[] | null {
+  const remaining = [...candidates];
+  const used: UdtCandidate[] = [];
+  let sum = 0n;
+  while (sum < needed) {
+    let bestIdx = -1;
+    let bestProgress = -1n;
+    let bestCap = -1n;
+    for (let i = 0; i < remaining.length; i++) {
+      const c = remaining[i]!;
+      if (sum + c.amount > XUDT_AMOUNT_MAX) {
+        continue;
+      }
+      const progress =
+        c.amount < needed - sum ? c.amount : needed - sum;
+      if (
+        bestIdx < 0 ||
+        progress > bestProgress ||
+        (progress === bestProgress && c.capacity > bestCap)
+      ) {
+        bestIdx = i;
+        bestProgress = progress;
+        bestCap = c.capacity;
+      }
+    }
+    if (bestIdx < 0) {
+      return null;
+    }
+    const [picked] = remaining.splice(bestIdx, 1);
+    used.push(picked!);
+    sum += picked!.amount;
+  }
+  return used;
+}
+
+/**
+ * Valid covering subset whose total CKB capacity is at least `minUdtCapacity`.
+ * Prefers fewest cells (singles, then pairs, then greedy-with-capacity).
+ */
+function findCapacitySufficientUdtSubset(
+  candidates: UdtCandidate[],
+  needed: bigint,
+  minUdtCapacity: bigint,
+  preferredKeys: Set<string>,
+): UdtCandidate[] | null {
+  const singles = candidates.filter(
+    (c) =>
+      c.amount >= needed &&
+      c.amount <= XUDT_AMOUNT_MAX &&
+      c.capacity >= minUdtCapacity,
+  );
+  if (singles.length > 0) {
+    return [pickPreferredUdtCell(singles, preferredKeys)];
+  }
+
+  let bestPair: UdtCandidate[] | null = null;
+  let bestCap = -1n;
+  let bestPref = -1;
+  for (let i = 0; i < candidates.length; i++) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const a = candidates[i]!;
+      const b = candidates[j]!;
+      const sum = a.amount + b.amount;
+      const cap = a.capacity + b.capacity;
+      if (sum < needed || sum > XUDT_AMOUNT_MAX || cap < minUdtCapacity) {
+        continue;
+      }
+      const pref =
+        (preferredKeys.has(a.key) ? 1 : 0) + (preferredKeys.has(b.key) ? 1 : 0);
+      if (
+        !bestPair ||
+        pref > bestPref ||
+        (pref === bestPref && cap > bestCap)
+      ) {
+        bestPair = [a, b];
+        bestCap = cap;
+        bestPref = pref;
+      }
+    }
+  }
+  if (bestPair) {
+    return bestPair;
+  }
+
+  // Greedy: cover tokens first, then add highest-capacity cells that still fit
+  const base = greedyCoverUdtSubset(candidates, needed);
+  if (!base) {
+    return null;
+  }
+  if (sumUdtCapacities(base) >= minUdtCapacity) {
+    return base;
+  }
+  const usedKeys = new Set(base.map((c) => c.key));
+  let sum = sumUdtAmounts(base);
+  let cap = sumUdtCapacities(base);
+  const extras = candidates
+    .filter((c) => !usedKeys.has(c.key))
+    .sort((a, b) => (a.capacity > b.capacity ? -1 : a.capacity < b.capacity ? 1 : 0));
+  const result = [...base];
+  for (const c of extras) {
+    if (cap >= minUdtCapacity) {
+      break;
+    }
+    if (sum + c.amount > XUDT_AMOUNT_MAX) {
+      continue;
+    }
+    result.push(c);
+    sum += c.amount;
+    cap += c.capacity;
+  }
+  return cap >= minUdtCapacity && sum >= needed && sum <= XUDT_AMOUNT_MAX
+    ? result
+    : null;
+}
+
+async function applyUdtInputSubset(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+  type: ccc.Script,
+  chosen: UdtCandidate[],
+): Promise<void> {
   const stillNeeded = new Set(chosen.map((c) => c.key));
   const nextInputs: ccc.CellInput[] = [];
   for (const input of tx.inputs) {
@@ -309,7 +584,6 @@ async function selectUdtInputsForSendableTx(
     // has not prepared them yet; lock-group alignment stays as-is).
   }
 
-  // Append newly chosen cells CCC had not selected
   for (const c of chosen) {
     if (!stillNeeded.has(c.key)) {
       continue;
@@ -323,69 +597,6 @@ async function selectUdtInputsForSendableTx(
 
   tx.inputs.length = 0;
   tx.inputs.push(...nextInputs);
-}
-
-/**
- * Pick a covering subset with aggregate amount in `[needed, XUDT_AMOUNT_MAX]`,
- * maximizing total CKB capacity. Tie-break: fewer cells, then larger token sum
- * (prefer keeping a large covering cell when capacity is equal).
- */
-function pickBestUdtSubset(
-  candidates: UdtCandidate[],
-  needed: bigint,
-): UdtCandidate[] | null {
-  const n = candidates.length;
-  if (n === 0) {
-    return null;
-  }
-  // Practical wallet UDT cell counts are small; cap enumeration for safety.
-  const limitN = Math.min(n, 20);
-  const pool = candidates.slice(0, limitN);
-
-  let bestMask = 0;
-  let bestCap = -1n;
-  let bestCount = Number.POSITIVE_INFINITY;
-  let bestAmount = -1n;
-  let found = false;
-
-  const limit = 1 << pool.length;
-  for (let mask = 1; mask < limit; mask++) {
-    let sum = 0n;
-    let cap = 0n;
-    let count = 0;
-    for (let i = 0; i < pool.length; i++) {
-      if ((mask & (1 << i)) === 0) {
-        continue;
-      }
-      sum += pool[i]!.amount;
-      if (sum > XUDT_AMOUNT_MAX) {
-        break;
-      }
-      cap += pool[i]!.capacity;
-      count++;
-    }
-    if (sum < needed || sum > XUDT_AMOUNT_MAX) {
-      continue;
-    }
-    // change = sum - needed is necessarily <= XUDT_AMOUNT_MAX when sum is.
-    if (
-      !found ||
-      cap > bestCap ||
-      (cap === bestCap && count < bestCount) ||
-      (cap === bestCap && count === bestCount && sum > bestAmount)
-    ) {
-      found = true;
-      bestMask = mask;
-      bestCap = cap;
-      bestCount = count;
-      bestAmount = sum;
-    }
-  }
-
-  if (!found) {
-    return null;
-  }
-  return pool.filter((_, i) => (bestMask & (1 << i)) !== 0);
 }
 
 /**

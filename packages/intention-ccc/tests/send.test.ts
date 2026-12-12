@@ -1780,8 +1780,9 @@ describe("estimateIntentionCost adaptive collection", () => {
   });
 
   it("DFS capacity search extends past amount-only covers when n > 20", async () => {
-    // Three 40/130 cells cover amount but not capacity; a fourth 40/300 makes
-    // the set fundable. Seventeen MAX-10 distractors force the n>20 DFS path.
+    // Mixed-amount fundable triple {50,30,20} with high capacity. Eighteen
+    // joinable amount-15 / low-cap distractors keep multiJoinable pool > 20 so
+    // DFS runs (equal-amount groups alone cannot form this cover).
     const lock = ccc.Script.from({
       codeHash: "0x" + "11".repeat(32),
       hashType: "type",
@@ -1792,33 +1793,34 @@ describe("estimateIntentionCost adaptive collection", () => {
       hashType: "data1",
       args: "0x" + "77".repeat(32),
     });
-    const useful = [0, 1, 2].map((i) =>
-      ccc.Cell.from({
-        outPoint: {
-          txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32),
-          index: 0,
-        },
-        cellOutput: { capacity: 130_00000000n, lock, type: xUdtType },
-        outputData: ccc.hexFrom(ccc.numLeToBytes(40n, 16)),
-      }),
-    );
-    const rich = ccc.Cell.from({
-      outPoint: { txHash: "0x" + "04".repeat(32), index: 0 },
-      cellOutput: { capacity: 300_00000000n, lock, type: xUdtType },
-      outputData: ccc.hexFrom(ccc.numLeToBytes(40n, 16)),
+    const cell50 = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "01".repeat(32), index: 0 },
+      cellOutput: { capacity: 4000_00000000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(50n, 16)),
     });
-    const distractors = Array.from({ length: 17 }, (_, i) =>
+    const cell30 = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "02".repeat(32), index: 0 },
+      cellOutput: { capacity: 4000_00000000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(30n, 16)),
+    });
+    const cell20 = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "03".repeat(32), index: 0 },
+      cellOutput: { capacity: 4000_00000000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(20n, 16)),
+    });
+    const distractors = Array.from({ length: 18 }, (_, i) =>
       ccc.Cell.from({
         outPoint: {
           txHash: "0x" + (i + 5).toString(16).padStart(2, "0").repeat(32),
           index: 0,
         },
-        cellOutput: { capacity: 200_00000000n, lock, type: xUdtType },
-        outputData: ccc.hexFrom(ccc.numLeToBytes(XUDT_AMOUNT_MAX - 10n, 16)),
+        cellOutput: { capacity: 150_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(15n, 16)),
       }),
     );
-    const intentionCapacity = 500_00000000n;
-    const allCells = [...useful, rich, ...distractors];
+    // High enough that distractors (18*150 CKB) cannot fund, but the triple can.
+    const intentionCapacity = 10_000_00000000n;
+    const allCells = [cell50, cell30, cell20, ...distractors];
     expect(allCells.length).toBe(21);
 
     const { signer, client } = createFundingSigner({
@@ -1859,10 +1861,7 @@ describe("estimateIntentionCost adaptive collection", () => {
     ).resolves.toBeDefined();
 
     expect(builtTx).toBeDefined();
-    expect(
-      builtTx!.inputs.some((i) => i.previousOutput.txHash === rich.outPoint.txHash),
-    ).toBe(true);
-    for (const u of useful) {
+    for (const u of [cell50, cell30, cell20]) {
       expect(
         builtTx!.inputs.some((i) => i.previousOutput.txHash === u.outPoint.txHash),
       ).toBe(true);
@@ -1872,6 +1871,112 @@ describe("estimateIntentionCost adaptive collection", () => {
         distractors.some((d) => d.outPoint.txHash === i.previousOutput.txHash),
       ),
     ).toBe(false);
+    const inputSum = await builtTx!.getInputsUdtBalance(
+      client as unknown as ccc.Client,
+      xUdtType,
+    );
+    expect(inputSum).toBeLessThanOrEqual(XUDT_AMOUNT_MAX);
+    expect(estimate).toBe(
+      intentionCapacity + (await builtTx!.getFee(client as unknown as ccc.Client)),
+    );
+  });
+
+  it("selects a fundable equal-amount triple among hundreds of low-cap peers", async () => {
+    // 320 low-cap + 3 high-cap cells of amount MAX/3; needed = MAX. Soft/hard
+    // combinatorial DFS would truncate; equal-amount selection must pick the
+    // high-cap triple (or fail closed — never return an overflowing input sum).
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const third = XUDT_AMOUNT_MAX / 3n;
+    expect(third * 3n).toBe(XUDT_AMOUNT_MAX);
+    const lowCells = Array.from({ length: 320 }, (_, i) => {
+      const hex = (i + 1).toString(16).padStart(3, "0");
+      return ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + hex.repeat(22)).slice(0, 66) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 200_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(third, 16)),
+      });
+    });
+    const highCells = [0, 1, 2].map((i) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + "f" + i.toString(16) + "0".repeat(62)) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 5_000_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(third, 16)),
+      }),
+    );
+    const intentionCapacity = 10_000_00000000n;
+    const allCells = [...lowCells, ...highCells];
+
+    const { signer, client } = createFundingSigner({
+      cells: allCells,
+      findCellsYield: allCells,
+    });
+
+    const xUdt = { typeScript: xUdtType, amount: XUDT_AMOUNT_MAX };
+    let builtTx: ccc.Transaction | undefined;
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    const started = Date.now();
+    const estimate = await estimateIntentionCost(
+      signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      intentionCapacity,
+      xUdt,
+      1000n,
+    );
+    await expect(
+      sendIntention(
+        sendSigner,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      ),
+    ).resolves.toBeDefined();
+    expect(Date.now() - started).toBeLessThan(2000);
+
+    expect(builtTx).toBeDefined();
+    const inputSum = await builtTx!.getInputsUdtBalance(
+      client as unknown as ccc.Client,
+      xUdtType,
+    );
+    expect(inputSum).toBe(XUDT_AMOUNT_MAX);
+    expect(inputSum).toBeLessThanOrEqual(XUDT_AMOUNT_MAX);
+    for (const h of highCells) {
+      expect(
+        builtTx!.inputs.some((i) => i.previousOutput.txHash === h.outPoint.txHash),
+      ).toBe(true);
+    }
+    expect(
+      builtTx!.inputs.filter((i) =>
+        lowCells.some((c) => c.outPoint.txHash === i.previousOutput.txHash),
+      ).length,
+    ).toBe(0);
     expect(estimate).toBe(
       intentionCapacity + (await builtTx!.getFee(client as unknown as ccc.Client)),
     );

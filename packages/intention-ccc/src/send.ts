@@ -346,8 +346,16 @@ async function selectUdtInputsForSendableTx(
     );
     if (upgraded) {
       chosen = upgraded;
+    } else {
+      // Do not fall through to completeInputsByCapacity: it can collect more
+      // same-type xUDT cells and push the aggregate token sum over u128 while
+      // mocked fee paths still appear to succeed.
+      throw new Error(
+        `Unable to select xUDT inputs that cover amount ${needed} within u128 ` +
+          `(2^128 - 1) and provide enough CKB capacity for the Intention ` +
+          `(including xUDT change occupied capacity and fees).`,
+      );
     }
-    // else keep `chosen` and let completeInputsByCapacity / completeFeeBy fail
   }
 
   await applyUdtInputSubset(tx, client, type, chosen);
@@ -560,10 +568,99 @@ const UDT_DFS_VISIT_BUDGET = 500_000;
 const UDT_DFS_COMPLETE_BUDGET = 5_000_000;
 
 /**
- * Find a minimum-count u128-valid cover of 3+ cells. Exhaustive for n≤20;
- * ascending-amount DFS otherwise (avoids near-MAX greedy traps). When a
- * capacity predicate is present, amount-only hits that fail the predicate
- * keep extending so a longer fundable superset can be found.
+ * Bounded cover for large equal-amount wallets: take the fewest cells of one
+ * amount that cover `needed` within u128, preferring highest capacity when a
+ * funding predicate is present (so low-cap majority cells do not hide a
+ * fundable minority). O(n log n) — no combinatorial explosion.
+ */
+function coverUsingEqualAmountGroups(
+  candidates: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+  predicate?: (subset: UdtCandidate[]) => boolean,
+): UdtCandidate[] | null {
+  const byAmount = new Map<string, UdtCandidate[]>();
+  for (const c of candidates) {
+    const key = c.amount.toString();
+    const group = byAmount.get(key);
+    if (group) {
+      group.push(c);
+    } else {
+      byAmount.set(key, [c]);
+    }
+  }
+
+  let best: CoverScore | null = null;
+  for (const group of byAmount.values()) {
+    const amount = group[0]!.amount;
+    if (amount <= 0n) {
+      continue;
+    }
+    let count = (needed + amount - 1n) / amount; // ceil(needed / amount)
+    if (count < 1n) {
+      count = 1n;
+    }
+    if (count * amount > XUDT_AMOUNT_MAX) {
+      continue;
+    }
+    if (BigInt(group.length) < count) {
+      continue;
+    }
+
+    const sorted = [...group].sort((a, b) => {
+      if (predicate) {
+        if (a.capacity !== b.capacity) {
+          return a.capacity > b.capacity ? -1 : 1;
+        }
+      }
+      const ap = preferredKeys.has(a.key) ? 1 : 0;
+      const bp = preferredKeys.has(b.key) ? 1 : 0;
+      if (ap !== bp) {
+        return bp - ap;
+      }
+      if (a.capacity !== b.capacity) {
+        return a.capacity > b.capacity ? -1 : 1;
+      }
+      return 0;
+    });
+
+    for (
+      let n = Number(count);
+      n <= sorted.length && amount * BigInt(n) <= XUDT_AMOUNT_MAX;
+      n++
+    ) {
+      const subset = sorted.slice(0, n);
+      const sum = amount * BigInt(n);
+      if (sum < needed) {
+        continue;
+      }
+      if (predicate && !predicate(subset)) {
+        // Same amount: more cells add capacity; keep growing while under MAX.
+        continue;
+      }
+      const score = scoreCover(subset, preferredKeys);
+      if (
+        !best ||
+        (predicate
+          ? isBetterFundableCover(score, best)
+          : isBetterSmallCover(score, best))
+      ) {
+        best = score;
+      }
+      break; // minimum n for this amount that satisfies the predicate
+    }
+  }
+  return best?.subset ?? null;
+}
+
+/**
+ * Find a minimum-count u128-valid cover of 3+ cells. Tries equal-amount groups
+ * first (bounded), then exhaustive for n≤20, then DFS. When a capacity
+ * predicate is present, amount-only hits that fail the predicate keep
+ * extending so a longer fundable superset can be found.
+ *
+ * An inconclusive (budget-exhausted) search throws rather than returning null,
+ * so callers do not treat "not found yet" as proof of absence.
  */
 function findMinCountValidCover(
   candidates: UdtCandidate[],
@@ -575,6 +672,17 @@ function findMinCountValidCover(
   if (pool.length < 3) {
     return null;
   }
+
+  const equalCover = coverUsingEqualAmountGroups(
+    pool,
+    needed,
+    preferredKeys,
+    predicate,
+  );
+  if (equalCover) {
+    return equalCover;
+  }
+
   if (pool.length <= 20) {
     return exhaustiveMinCountValidCover(
       pool,
@@ -614,7 +722,16 @@ function findMinCountValidCover(
     predicate,
     UDT_DFS_COMPLETE_BUDGET,
   );
-  return hard.subset;
+  if (hard.subset) {
+    return hard.subset;
+  }
+  if (hard.completed) {
+    return null;
+  }
+  throw new Error(
+    `xUDT input selection search exceeded bounds without finding a u128-valid ` +
+      `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
+  );
 }
 
 function exhaustiveMinCountValidCover(

@@ -73,6 +73,9 @@ describe("Real transaction assembly", () => {
       
       const mockClient = {
         addressPrefix: "ckt",
+        async getFeeRate() {
+          return 1000n;
+        },
       } as unknown as ccc.Client;
 
       const mockSigner = {

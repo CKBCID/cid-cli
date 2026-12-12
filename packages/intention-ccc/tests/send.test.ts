@@ -1524,6 +1524,103 @@ describe("estimateIntentionCost adaptive collection", () => {
     }
   });
 
+  it("accepts exact-amount xUDT when the remainder exactly pays the fee", async () => {
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const type = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const intentionCapacity = 300_00000000n;
+    const input = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "b2".repeat(32), index: 0 },
+      cellOutput: { lock, type, capacity: intentionCapacity + 100_00000000n },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(100n, 16)),
+    });
+    const { signer, client } = createFundingSigner({
+      cells: [input],
+      findCellsYield: [input],
+    });
+    const built: ccc.Transaction[] = [];
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        built.push(ccc.Transaction.from(txLike));
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+    const args = [mockConfig, processTypeHash, payload, intentionCapacity,
+      { typeScript: type, amount: 100n }, 1000n] as const;
+    await sendIntention(sendSigner, ...args);
+    expect(built[0]!.outputs).toHaveLength(2);
+    const withoutChange = built[0]!.clone();
+    withoutChange.outputs.pop();
+    withoutChange.outputsData.pop();
+    const fee = withoutChange.estimateFee(1000n);
+    input.cellOutput.capacity = intentionCapacity + fee;
+
+    await expect(estimateIntentionCost(signer, ...args)).resolves.toBe(intentionCapacity + fee);
+    await sendIntention(sendSigner, ...args);
+    expect(built[1]!.outputs).toHaveLength(1);
+    expect(built[1]!.outputs[0]!.capacity).toBe(intentionCapacity);
+  });
+
+  it("returns residual CKB in xUDT change when a separate CKB output cannot fit", async () => {
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const type = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const intentionCapacity = 300_00000000n;
+    const changeOccupied = occupiedCapacity(lock, type, 16);
+    const input = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "b1".repeat(32), index: 0 },
+      cellOutput: {
+        lock,
+        type,
+        capacity: intentionCapacity + changeOccupied + 1_00000000n,
+      },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(101n, 16)),
+    });
+    const { signer, client } = createFundingSigner({
+      cells: [input],
+      findCellsYield: [input],
+    });
+    let builtTx: ccc.Transaction | undefined;
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+    const args = [mockConfig, processTypeHash, payload, intentionCapacity,
+      { typeScript: type, amount: 100n }, 1000n] as const;
+
+    const estimate = await estimateIntentionCost(signer, ...args);
+    await sendIntention(sendSigner, ...args);
+    expect(builtTx!.inputs).toHaveLength(1);
+    expect(builtTx!.outputs).toHaveLength(2);
+    expect(builtTx!.outputs[0]!.capacity).toBe(intentionCapacity);
+    expect(builtTx!.outputs[1]!.lock.eq(lock)).toBe(true);
+    expect(builtTx!.outputs[1]!.capacity).toBeGreaterThan(changeOccupied);
+    expect(builtTx!.outputsData[1]).toBe(ccc.hexFrom(ccc.numLeToBytes(1n, 16)));
+    const fee = await builtTx!.getFee(client as unknown as ccc.Client);
+    expect(fee).toBe(builtTx!.estimateFee(1000n));
+    expect(estimate).toBe(intentionCapacity + fee);
+  });
+
   it("rejects exact-amount xUDT surplus far below plain CKB change occupied", async () => {
     const lock = ccc.Script.from({
       codeHash: "0x" + "11".repeat(32),

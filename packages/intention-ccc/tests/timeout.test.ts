@@ -3,7 +3,7 @@ import { ccc } from "@ckb-ccc/core";
 import { createCidArgs, encodeCidArgs } from "@ckb-cid/intention";
 import { reclaimTimeout, estimateTimeoutReclaimFee } from "../src/timeout.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
-import { encodeXUdtAmountRaw, fromCkbScript, toCkbScript } from "../src/utils.js";
+import { encodeXUdtAmountRaw, fromCkbScript, occupiedCapacity, toCkbScript } from "../src/utils.js";
 
 // Mock config
 const mockConfig: CidConfig = {
@@ -493,7 +493,11 @@ describe("reclaimTimeout header deps", () => {
     ).rejects.toThrow(/exact embedded (User )?Lock|AnyoneCanPay/i);
   });
 
-  it("reclaims an on-chain xUDT Intention with amount 0 without create-time encode checks", async () => {
+  it.each([
+    ["zero-amount xUDT", /zero-amount xUDT/],
+    ["data2 embedded User Lock", /data2 embedded User Lock/],
+    ["CKB at occupied capacity", /must exceed its occupied capacity/],
+  ] as const)("rejects %s before estimating fees or sending a reclaim", async (kind, error) => {
     const packHeight = 1000n;
     const judgeHeight = 12000n;
     const zeroAmountData = ccc.hexFrom(new Uint8Array(16)); // 16 zero bytes
@@ -539,7 +543,19 @@ describe("reclaimTimeout header deps", () => {
       status: "live",
     };
 
-    let capturedTx: ccc.Transaction | undefined;
+    if (kind !== "zero-amount xUDT") {
+      mockIntention.xUdt = undefined;
+    }
+    if (kind === "data2 embedded User Lock") {
+      mockIntention.userLock.hashType = 4;
+    }
+    if (kind === "CKB at occupied capacity") {
+      mockIntention.capacity = occupiedCapacity(
+        intentionCellFrom(mockIntention).cellOutput.lock, undefined, 0,
+      );
+    }
+
+    const sendTransaction = vi.fn();
     const mockClient = attachReclaimCellMocks(
       {
         addressPrefix: "ckt",
@@ -577,22 +593,16 @@ describe("reclaimTimeout header deps", () => {
       async getRecommendedAddressObj() {
         return { script: userLockScriptFrom(mockIntention) };
       },
-      async sendTransaction(tx: ccc.Transaction) {
-        capturedTx = tx;
-        return "0x" + "bb".repeat(32);
-      },
+      sendTransaction,
     } as unknown as ccc.Signer;
 
-    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
-    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
-    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
-
+    await expect(
+      estimateTimeoutReclaimFee(mockSigner, mockConfig, mockIntention),
+    ).rejects.toThrow(error);
     await expect(
       reclaimTimeout(mockSigner, mockConfig, mockIntention),
-    ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
-
-    expect(capturedTx).toBeDefined();
-    expect(capturedTx!.outputsData[0]).toBe(zeroAmountData);
+    ).rejects.toThrow(error);
+    expect(sendTransaction).not.toHaveBeenCalled();
   });
 
   it("fails clearly when the only exact User Lock cells are typed (xUDT)", async () => {

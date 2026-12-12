@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
 import { createCidArgs, encodeCidArgs } from "@ckb-cid/intention";
 import {
@@ -1199,6 +1199,28 @@ describe("getIntention status detection", () => {
     } as unknown as ccc.Client;
 
     expect(await isTimeoutReached(mockClient, mockIntention)).toBe(false);
+  });
+
+  it.each([
+    null,
+    { transaction: {}, tx_status: { status: "committed" } },
+  ])("does not use cached timeout height after an inconclusive raw reply (%j)", async (raw) => {
+    const getTipHeader = vi.fn(async () => ({ number: 20_000n }));
+    const client = {
+      requestor: { request: async () => raw },
+      async getTransaction() {
+        return {
+          status: "committed",
+          transaction: ccc.Transaction.from({}),
+          blockNumber: 1000n,
+        };
+      },
+      getTipHeader,
+    } as unknown as ccc.Client;
+    const intention = { outPoint: { txHash: "0x" + "ab".repeat(32), index: 0 } } as IntentionCell;
+
+    await expect(isTimeoutReached(client, intention)).resolves.toBe(false);
+    expect(getTipHeader).not.toHaveBeenCalled();
   });
 
   it("uses raw block_number for isTimeoutReached pack height when still committed", async () => {

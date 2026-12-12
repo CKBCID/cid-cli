@@ -184,6 +184,7 @@ async function buildCompletedIntentionTx(
   // Complete inputs / change / fee (prepareTransaction adds lock deps + witnesses).
   // Skip spent CCC-cache cells for both UDT and capacity collection.
   const fundingSigner = signerSkippingSpentCells(signer);
+  let udtChangeIndex: number | undefined;
   if (xUdt) {
     const xUdtType = ccc.Script.from(xUdt.typeScript);
     await tx.completeInputsByUdt(fundingSigner, xUdtType, 0n);
@@ -204,6 +205,7 @@ async function buildCompletedIntentionTx(
     const udtBalanceDiff = inputsUdtBalance - outputsUdtBalance;
 
     if (udtBalanceDiff > 0n) {
+      udtChangeIndex = tx.outputs.length;
       tx.addOutput(
         {
           lock: userLockScript,
@@ -215,7 +217,27 @@ async function buildCompletedIntentionTx(
     }
   }
   await tx.completeInputsByCapacity(fundingSigner);
-  await tx.completeFeeBy(fundingSigner, feeRate);
+  if (udtChangeIndex === undefined) {
+    await tx.completeFeeBy(fundingSigner, feeRate);
+  } else {
+    // Keep plain CKB change when possible, but the existing xUDT change can
+    // hold residual CKB when it is too small for a separate cell. Try on a
+    // clone because CCC's failed completion can mutate the selected inputs.
+    const withPlainChange = tx.clone();
+    const resolvedFeeRate = feeRate ?? (await client.getFeeRate());
+    try {
+      await withPlainChange.completeFeeBy(fundingSigner, resolvedFeeRate);
+      tx.copy(withPlainChange);
+    } catch (error) {
+      if (
+        !(error instanceof ccc.ErrorTransactionInsufficientCapacity) ||
+        !error.isForChange
+      ) {
+        throw error;
+      }
+      await tx.completeFeeChangeToOutput(fundingSigner, udtChangeIndex, resolvedFeeRate);
+    }
+  }
 
   await requireAllInputsLive(tx, client, "Intention send");
 
@@ -358,18 +380,10 @@ async function selectUdtInputsForSendableTx(
       plainCkb,
       selectedKeys,
     );
-    if (upgraded) {
-      chosen = upgraded;
-    } else {
-      // Do not fall through to completeInputsByCapacity: it can collect more
-      // same-type xUDT cells and push the aggregate token sum over u128 while
-      // mocked fee paths still appear to succeed.
-      throw new Error(
-        `Unable to select xUDT inputs that cover amount ${needed} within u128 ` +
-          `(2^128 - 1) and provide enough CKB capacity for the Intention ` +
-          `(including xUDT/CKB change occupied capacity and fees).`,
-      );
-    }
+    // If no candidate clears the change floor, let the real fee builder
+    // check the original u128-valid subset. An exact miner-fee remainder
+    // requires no change output at all.
+    chosen = upgraded ?? chosen;
   } else {
     // Prefer a smaller cover, or an equally small fundable cover with more
     // capacity — CCC's first choice can be order-dependent among same-count

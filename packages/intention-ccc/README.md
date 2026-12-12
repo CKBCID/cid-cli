@@ -234,7 +234,7 @@ if (intention.status === "live") {
 import { estimateIntentionCost, estimateTimeoutReclaimFee } from "@ckb-cid/intention-ccc";
 
 // Estimate net CKB cost for sending an Intention (Intention capacity + fee).
-// Change returned to the signer is not counted. Same collection path as sendIntention.
+// Change returned to the signer is not counted. When a separate CKB change cell cannot be funded, residual CKB can be returned in the existing xUDT change cell. Same collection path as sendIntention.
 const totalCost = await estimateIntentionCost(
   signer,
   config,
@@ -255,7 +255,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 ### Send Functions
 
 - `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell. `processTypeHash` is the script hash of the Process state cell's TYPE_ID type script. Capacity: CKB must be strictly > occupied; xUDT may equal occupied. `feeRate` defaults to `signer.client.getFeeRate()`.
-- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate net CKB cost (`intentionCapacity + fee`) by running the same input collection and fee completion as `sendIntention` (no sign/broadcast), including lock cell deps from `prepareTransaction`. Change returned to the signer is not counted. `feeRate` defaults to `signer.client.getFeeRate()`.
+- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate net CKB cost (`intentionCapacity + fee`) by running the same input collection and fee completion as `sendIntention` (no sign/broadcast), including lock cell deps from `prepareTransaction`. Change returned to the signer is not counted. When a separate CKB change cell cannot be funded, residual CKB can be returned in the existing xUDT change cell. `feeRate` defaults to `signer.client.getFeeRate()`.
 
 ### Query Functions
 
@@ -269,6 +269,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 - `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction. Ensures a pure-capacity input locked by the embedded User Lock is present (not only AnyoneCanPay; typed or data-bearing User Lock cells are rejected).
   - `options.feeRate?: bigint` - Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`)
   - `options.extraCellDeps?: CellDepLike[]` - Optional cell deps for non-secp user locks
+- For diagnostics, queries can still decode cells with a zero xUDT amount or a `data2` embedded User Lock. CID rejects spending those cells; fee estimation and reclaim reject them before signing.
 - `estimateTimeoutReclaimFee(signer, config, intentionCell, feeRate?, extraCellDeps?)`: Estimate reclaim fee by running the same fee-input collection as `reclaimTimeout` (no sign/broadcast). `feeRate` defaults to `signer.client.getFeeRate()`; `extraCellDeps` match `reclaimTimeout`.
 - `canReclaimTimeout(signer, intentionCell)`: Check if signer controls the User Lock
 

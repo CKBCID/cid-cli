@@ -411,8 +411,8 @@ export async function getIntention(
  * Decode an Intention cell from a CCC Cell.
  * Exported for reclaim live-redecode so refund capacity/assets come from chain.
  *
- * data2 embedded User Locks remain readable; only sendIntention rejects creating
- * with data2. Zero xUDT amounts are accepted on read for reclaim round-trip.
+ * Keep data2 embedded locks and zero xUDT amounts readable for diagnostics.
+ * CID rejects spending these cells, so the timeout path must not build a refund.
  *
  * @param client - CCC client
  * @param cell - The Intention cell
@@ -428,7 +428,7 @@ export async function decodeIntentionCell(
   const lockArgs = ccc.bytesFrom(cell.cellOutput.lock.args);
   const decoded = decodeCidArgs(lockArgs);
   // Reject hash_type bytes outside data/type/data1/data2 (0/1/2/4). data2 remains
-  // decodable on read; only sendIntention rejects creating with data2.
+  // decodable on read but rejected by CID at spend time.
   assertValidEmbeddedUserLockHashType(decoded.entry.userLock.hashType);
 
   const capacity = cell.cellOutput.capacity;

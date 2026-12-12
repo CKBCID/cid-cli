@@ -104,8 +104,11 @@ async function recheckCachedTxStatus(
   ])) as RawTxStatusReply;
 
   if (raw == null) {
-    // No structured reply — keep the CCC-cached status
-    return null;
+    // A fresh null reply is not confirmation. Only preserve CCC's local
+    // just-sent state, which may not yet be visible at this RPC endpoint.
+    return cached.status === "sent"
+      ? { outcome: "present", status: "sent", response: cached }
+      : { outcome: "non_collectable" };
   }
 
   const rawStatus = raw.tx_status?.status;
@@ -118,14 +121,14 @@ async function recheckCachedTxStatus(
     rawStatus === "committed"
   ) {
     // Trust raw status; keep cached body (creating-tx outputs are immutable).
-    // Pack height may fall back to the cached height; pack block hash only from
-    // raw `tx_status.block_hash` (never CCC's cached `blockHash`).
+    // Neither confirmation field can safely fall back to a cached value:
+    // the transaction may have been included in a different block after a reorg.
     if (rawStatus === "committed") {
       return {
         outcome: "present",
         status: rawStatus,
         response: cached,
-        packHeight: packHeightFromRaw(raw) ?? packHeightFromResponse(cached),
+        packHeight: packHeightFromRaw(raw),
         packBlockHash: packBlockHashFromRaw(raw),
       };
     }
@@ -168,7 +171,7 @@ export async function resolveCreatingTransaction(
     if (rechecked) {
       return rechecked;
     }
-    // No requestor, or raw == null: keep CCC-cached status
+    // No requestor: keep the client-provided status
   }
 
   if (!response) {
@@ -188,7 +191,7 @@ export async function resolveCreatingTransaction(
         response.status === "committed"
           ? packHeightFromResponse(response)
           : undefined,
-      // No raw block_hash available (no requestor / raw null) — leave unset so
+      // No raw block_hash available (no requestor) — leave unset so
       // reclaim uses getHeaderByNumberNoCache instead of a stale cached hash.
     };
   }

@@ -14,7 +14,7 @@ import {
   TIMEOUT_BLOCKS,
   fromCkbScript,
   isStandardXUdt,
-  encodeXUdtAmountRaw,
+  occupiedCapacity,
 } from "./utils.js";
 
 /**
@@ -131,6 +131,9 @@ export async function reclaimTimeout(
     const packHeaderDep = await client.getHeaderByNumberNoCache(packHeight);
     if (!packHeaderDep) {
       throw new Error(`Pack header not found for block ${packHeight}`);
+    }
+    if (packHeaderDep.number !== packHeight) {
+      throw new Error(`Pack header height does not match confirmation block ${packHeight}`);
     }
     tx.headerDeps.push(packHeaderDep.hash);
   }
@@ -353,7 +356,22 @@ async function requireLiveIntentionCell(
       );
     }
   }
-  return decodeIntentionCell(client, live, "live");
+  const decoded = await decodeIntentionCell(client, live, "live");
+  // CID validates the asset before selecting a spend branch. A decodable live
+  // cell isn't necessarily spendable by the configured CID script.
+  if (decoded.userLock.hashType === 4) {
+    throw new Error("CID does not support reclaiming a data2 embedded User Lock");
+  }
+  if (decoded.xUdt?.amount === 0n) {
+    throw new Error("A zero-amount xUDT Intention cannot be reclaimed by CID");
+  }
+  if (
+    !decoded.xUdt &&
+    decoded.capacity <= occupiedCapacity(live.cellOutput.lock, undefined, 0)
+  ) {
+    throw new Error("CKB Intention capacity must exceed its occupied capacity to reclaim");
+  }
+  return decoded;
 }
 
 /**
@@ -364,37 +382,12 @@ async function requireLiveIntentionCell(
  * are added by the callers (real headers in `reclaimTimeout`, placeholders in
  * `estimateTimeoutReclaimFee`).
  */
-/**
- * Exact refund cell data for timeout reclaim.
- * Prefer the original on-chain bytes so amount 0 (accepted by decode/getIntention)
- * round-trips without the create-time nonzero check on encodeXUdtAmount.
- */
-function refundOutputData(intentionCell: IntentionCell): ccc.Hex {
-  if (!intentionCell.xUdt) {
-    return "0x";
-  }
-  const onChain = intentionCell.cell?.outputData;
-  if (onChain && ccc.bytesFrom(onChain).length >= 16) {
-    return onChain;
-  }
-  // Fallback when the decoded cell object lacks data (e.g. partial fixtures)
-  return ccc.hexFrom(encodeXUdtAmountRaw(intentionCell.xUdt.amount));
-}
-
 async function buildTimeoutReclaimSkeleton(
   client: ccc.Client,
   config: CidConfig,
-  intentionCell: IntentionCell,
+  liveIntention: IntentionCell,
   extraCellDeps?: ccc.CellDepLike[],
 ): Promise<ccc.Transaction> {
-  // Re-resolve from chain even when the caller already passed a live summary —
-  // estimate/reclaim must not trust a stale capacity or asset payload.
-  const liveIntention = await requireLiveIntentionCell(
-    client,
-    config,
-    intentionCell,
-  );
-
   const userLock = fromCkbScript(liveIntention.userLock);
 
   const tx = ccc.Transaction.from({
@@ -413,7 +406,7 @@ async function buildTimeoutReclaimSkeleton(
         capacity: liveIntention.capacity, // Exact refund from live cell
       },
     ],
-    outputsData: [refundOutputData(liveIntention)],
+    outputsData: [liveIntention.cell.outputData],
   });
 
   // CID code cell dep

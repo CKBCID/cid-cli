@@ -42,16 +42,20 @@ pnpm publish -r --access public
 - `-r` publishes all workspace packages recursively in dependency order
 - `--access public` ensures scoped packages are publicly accessible  
 - pnpm automatically converts `workspace:*` to the actual version during publish
-- Each package's `prepack` script ensures `dist/` is built
+- Each package's `prepack` builds that package, not its workspace dependencies
 
 **WARNING**: Do NOT use `npm publish` directly — npm does not rewrite `workspace:*` dependencies and will ship broken packages. Always use `pnpm publish -r`.
 
 ## CI / Detached HEAD
 
-For CI environments or detached HEAD states where git checks would fail:
+For CI environments or detached HEAD states where git checks would fail,
+verify that the checkout is the intended release revision. Build the entire
+workspace first: recursive publish skips package versions already on npm,
+but their local build outputs are still needed when compiling dependents.
 
 ```bash
-pnpm publish -r --access public --no-git-checks
+pnpm install --frozen-lockfile && pnpm build && pnpm test &&
+  pnpm publish -r --access public --no-git-checks
 ```
 
 Only use `--no-git-checks` when necessary — the default git checks prevent accidental publishes from dirty trees.

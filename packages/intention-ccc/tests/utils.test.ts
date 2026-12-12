@@ -8,6 +8,7 @@ import {
   isStandardXUdt,
   decodeXUdtAmount,
   encodeXUdtAmount,
+  encodeXUdtAmountRaw,
   XUDT_CODE_HASH,
   DEFAULT_TESTNET_CID_LOCK,
 } from "../src/utils.js";
@@ -23,6 +24,12 @@ describe("@ckb-cid/intention-ccc utils", () => {
     it("converts hex string without 0x prefix", () => {
       const hex = toCccHex("abcd");
       expect(hex).toBe("0xabcd");
+    });
+
+    it("normalizes an uppercase 0X prefix for CCC hexFrom", () => {
+      const body = "42".repeat(32);
+      expect(toCccHex(`0X${body}`)).toBe(`0x${body}`);
+      expect(toCccHex(`0x${body}`)).toBe(`0x${body}`);
     });
   });
 
@@ -192,9 +199,29 @@ describe("@ckb-cid/intention-ccc utils", () => {
       expect(decoded).toBe(amount);
     });
 
-    it("decodes zero amount", () => {
-      const zero = encodeXUdtAmount(0n);
+    it("encodes max u128 amount", () => {
+      const max = (1n << 128n) - 1n;
+      const encoded = encodeXUdtAmount(max);
+      expect(decodeXUdtAmount(encoded)).toBe(max);
+    });
+
+    it("rejects zero, negative, and overflowing amounts on encode (create path)", () => {
+      expect(() => encodeXUdtAmount(0n)).toThrow("xUDT amount out of range");
+      expect(() => encodeXUdtAmount(-1n)).toThrow("xUDT amount out of range");
+      expect(() => encodeXUdtAmount((1n << 128n) + 1n)).toThrow("xUDT amount out of range");
+      expect(() => encodeXUdtAmount(1n << 128n)).toThrow("xUDT amount out of range");
+    });
+
+    it("encodeXUdtAmountRaw allows zero but still rejects negatives and overflow", () => {
+      const zero = encodeXUdtAmountRaw(0n);
       expect(Array.from(zero)).toEqual(Array(16).fill(0));
+      expect(decodeXUdtAmount(zero)).toBe(0n);
+      expect(() => encodeXUdtAmountRaw(-1n)).toThrow("xUDT amount out of range");
+      expect(() => encodeXUdtAmountRaw(1n << 128n)).toThrow("xUDT amount out of range");
+    });
+
+    it("decodes zero amount from on-chain data without encoding", () => {
+      const zero = new Uint8Array(16);
       expect(decodeXUdtAmount(zero)).toBe(0n);
     });
 

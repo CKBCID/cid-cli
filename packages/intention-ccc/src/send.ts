@@ -847,7 +847,7 @@ function findFixedSizeCover(
 /** Visit budget for exact full-pool k-cover search (no exponential wallet scan). */
 const UDT_EXACT_VISIT_BUDGET = 3_000_000;
 
-function sortByAmount(pool: UdtCandidate[]): UdtCandidate[] {
+function sortByAmountAsc(pool: UdtCandidate[]): UdtCandidate[] {
   return [...pool].sort((a, b) => {
     if (a.amount !== b.amount) {
       return a.amount < b.amount ? -1 : 1;
@@ -856,11 +856,23 @@ function sortByAmount(pool: UdtCandidate[]): UdtCandidate[] {
   });
 }
 
+function sortByAmountDesc(pool: UdtCandidate[]): UdtCandidate[] {
+  return [...pool].sort((a, b) => {
+    if (a.amount !== b.amount) {
+      return a.amount > b.amount ? -1 : 1;
+    }
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  });
+}
+
 /**
- * Exact fixed-size cover on the given pool — no focus trim. Triples use O(n²)
- * two-pointers; quads/quints use nested loops with a visit budget so large
- * wallets stay bounded. Preferable to raising focus cutoffs: every candidate
- * remains eligible.
+ * Exact fixed-size cover on `pool` with no focus trim.
+ *
+ * Any u128-valid cover contains at most one cell with amount > MAX/2. Search
+ * (1) among cells ≤ MAX/2, then (2) each >MAX/2 cell plus a (k-1)-cover of the
+ * rest. That keeps tiny pads from being paired with near-MAX distractors in a
+ * way that burns the visit budget before a mixed cover is tried, without an
+ * unsafe feasibility filter that can drop required cells.
  */
 function findExactSizeCover(
   pool: UdtCandidate[],
@@ -868,17 +880,31 @@ function findExactSizeCover(
   preferredKeys: Set<string>,
   size: 3 | 4 | 5,
   predicate?: (subset: UdtCandidate[]) => boolean,
+  /** When improving an existing cover, use a tighter budget for k≥4. */
+  priorBestCount?: number,
 ): { subset: UdtCandidate[] | null; exhausted: boolean } {
-  const n = pool.length;
-  if (n < size) {
-    return { subset: null, exhausted: true };
-  }
+  const halfMax = XUDT_AMOUNT_MAX / 2n;
+  const rest = pool.filter(
+    (c) => c.amount <= halfMax && c.amount <= XUDT_AMOUNT_MAX,
+  );
+  const larges = pool.filter(
+    (c) => c.amount > halfMax && c.amount <= XUDT_AMOUNT_MAX,
+  );
 
   const state: { best: CoverScore | null } = { best: null };
   let visits = 0;
+  let truncated = false;
+  const visitBudget =
+    priorBestCount !== undefined && size >= 4
+      ? Math.min(UDT_EXACT_VISIT_BUDGET, 200_000)
+      : UDT_EXACT_VISIT_BUDGET;
   const budgeted = (): boolean => {
     visits++;
-    return visits <= UDT_EXACT_VISIT_BUDGET;
+    if (visits > visitBudget) {
+      truncated = true;
+      return false;
+    }
+    return true;
   };
   const accept = (subset: UdtCandidate[]): void => {
     let sum = 0n;
@@ -902,102 +928,245 @@ function findExactSizeCover(
     );
   };
 
-  if (size === 3) {
-    const s = sortByAmount(pool);
-    for (let i = 0; i < n - 2; i++) {
-      let left = i + 1;
-      let right = n - 1;
-      while (left < right) {
+  const exactOn = (
+    cells: UdtCandidate[],
+    k: number,
+    base: UdtCandidate[],
+  ): void => {
+    if (k <= 0 || cells.length < k || truncated) {
+      return;
+    }
+    if (k === 1) {
+      for (const c of cells) {
         if (!budgeted()) {
-          return { subset: state.best?.subset ?? null, exhausted: false };
+          return;
         }
-        const ai = s[i]!;
-        const aL = s[left]!;
-        const sumMin = ai.amount + aL.amount + s[left + 1]!.amount;
-        if (sumMin > XUDT_AMOUNT_MAX) {
-          break;
+        accept([...base, c]);
+      }
+      return;
+    }
+    if (k === 2) {
+      const s = sortByAmountAsc(cells);
+      let L = 0;
+      let R = s.length - 1;
+      while (L < R) {
+        if (!budgeted()) {
+          return;
         }
-        const aR = s[right]!;
-        const sum = ai.amount + aL.amount + aR.amount;
-        if (sum > XUDT_AMOUNT_MAX) {
-          right--;
+        const sum = s[L]!.amount + s[R]!.amount;
+        const total = base.reduce((a, c) => a + c.amount, 0n) + sum;
+        if (total > XUDT_AMOUNT_MAX) {
+          R--;
           continue;
         }
-        if (sum < needed) {
-          left++;
+        if (total < needed) {
+          L++;
           continue;
         }
-        for (let r = right; r > left; r--) {
+        for (let r = R; r > L; r--) {
           if (!budgeted()) {
-            return { subset: state.best?.subset ?? null, exhausted: false };
+            return;
           }
-          const ar = s[r]!;
-          const sum3 = ai.amount + aL.amount + ar.amount;
-          if (sum3 < needed) {
+          accept([...base, s[L]!, s[r]!]);
+        }
+        L++;
+      }
+      return;
+    }
+    if (k === 3) {
+      const s = sortByAmountAsc(cells);
+      const n = s.length;
+      const baseSum = base.reduce((a, c) => a + c.amount, 0n);
+      for (let i = 0; i < n - 2; i++) {
+        let left = i + 1;
+        let right = n - 1;
+        while (left < right) {
+          if (!budgeted()) {
+            return;
+          }
+          const ai = s[i]!;
+          const aL = s[left]!;
+          if (baseSum + ai.amount + aL.amount + s[left + 1]!.amount > XUDT_AMOUNT_MAX) {
             break;
           }
-          if (sum3 > XUDT_AMOUNT_MAX) {
+          const sum =
+            baseSum + ai.amount + aL.amount + s[right]!.amount;
+          if (sum > XUDT_AMOUNT_MAX) {
+            right--;
             continue;
           }
-          accept([ai, aL, ar]);
+          if (sum < needed) {
+            left++;
+            continue;
+          }
+          for (let r = right; r > left; r--) {
+            if (!budgeted()) {
+              return;
+            }
+            accept([...base, ai, aL, s[r]!]);
+          }
+          left++;
         }
-        left++;
       }
+      return;
     }
-    return { subset: state.best?.subset ?? null, exhausted: true };
-  }
 
-  // k=4,5: index combinations with amount pruning + visit budget (not C(n,k) over a trim).
-  const s = sortByAmount(pool);
-  const chosen: UdtCandidate[] = [];
-  const dfs = (start: number, sum: bigint): boolean => {
-    if (chosen.length === size) {
-      accept(chosen.slice());
-      return true;
-    }
-    for (let i = start; i < n; i++) {
-      if (!budgeted()) {
+    // k=4 or nested remainder: largest amounts first within `cells`.
+    const s = sortByAmountDesc(cells);
+    const n = s.length;
+    const chosen: UdtCandidate[] = [];
+    const dfs = (start: number, sum: bigint): boolean => {
+      if (truncated) {
         return false;
       }
-      const c = s[i]!;
-      const next = sum + c.amount;
-      if (next > XUDT_AMOUNT_MAX) {
-        break; // sorted ascending — further cells only grow the sum
+      if (chosen.length === k) {
+        accept([...base, ...chosen]);
+        return true;
       }
-      const remain = size - chosen.length - 1;
-      if (remain > 0 && i + remain >= n) {
-        break;
-      }
-      if (remain > 0) {
-        // Upper prune: smallest `remain` successors already overflow MAX.
-        let minExtra = 0n;
-        for (let j = 1; j <= remain; j++) {
-          minExtra += s[i + j]!.amount;
+      for (let i = start; i < n; i++) {
+        if (!budgeted()) {
+          return false;
         }
-        if (next + minExtra > XUDT_AMOUNT_MAX) {
+        const c = s[i]!;
+        const next = sum + c.amount;
+        if (next > XUDT_AMOUNT_MAX) {
+          continue;
+        }
+        const remain = k - chosen.length - 1;
+        if (remain > 0 && i + remain >= n) {
           break;
         }
-      } else if (next < needed) {
-        continue;
-      }
-      chosen.push(c);
-      if (!dfs(i + 1, next)) {
+        if (remain === 0 && next < needed) {
+          continue;
+        }
+        if (remain > 0) {
+          let maxExtra = 0n;
+          for (let j = 1; j <= remain; j++) {
+            maxExtra += s[i + j]!.amount;
+          }
+          if (next + maxExtra < needed) {
+            continue;
+          }
+        }
+        chosen.push(c);
+        if (!dfs(i + 1, next)) {
+          chosen.pop();
+          return false;
+        }
         chosen.pop();
-        return false;
+        if (
+          chosen.length === 0 &&
+          visits > visitBudget / 10 &&
+          (state.best || priorBestCount !== undefined)
+        ) {
+          // Found a cover, or only improving — do not enumerate the rest of C(n,k).
+          return true;
+        }
       }
-      chosen.pop();
-    }
-    return true;
+      return true;
+    };
+    dfs(0, base.reduce((a, c) => a + c.amount, 0n));
   };
 
-  const finished = dfs(0, 0n);
-  return { subset: state.best?.subset ?? null, exhausted: finished };
+  // (1) covers with no cell > MAX/2 — excludes near-MAX distractors.
+  exactOn(rest, size, []);
+  // (2) exactly one >MAX/2 cell + (size-1) from the rest.
+  if (size >= 2) {
+    for (const L of larges) {
+      if (truncated) {
+        break;
+      }
+      if (L.amount >= needed && L.amount <= XUDT_AMOUNT_MAX) {
+        // Singleton already handled elsewhere; skip for k>=3.
+        continue;
+      }
+      exactOn(rest, size - 1, [L]);
+      if (state.best && visits > visitBudget / 5) {
+        break;
+      }
+    }
+  }
+
+  return { subset: state.best?.subset ?? null, exhausted: !truncated };
 }
 
 /**
- * Exact k=3..5 covers on the full pool (no focus), then bounded DFS.
- * Used when a reduced focus pool finds nothing — remaining candidates must
- * still be considered before fail-closed.
+ * Run soft/hard DFS to improve `current`, preferring fewer cells (e.g. size 6
+ * over a 120-cell equal-amount cover). Fixed-size k=3..5 cannot represent that.
+ * Seeds DFS with `current` and tries large amounts first so a small mixed
+ * cover is not starved by combinations of tiny pads.
+ */
+function improveWithDfs(
+  searchPool: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+  predicate: ((subset: UdtCandidate[]) => boolean) | undefined,
+  current: CoverScore | null,
+): { best: CoverScore | null; exhausted: boolean } {
+  const soft = dfsMinCountValidCover(
+    searchPool,
+    needed,
+    preferredKeys,
+    predicate,
+    UDT_DFS_VISIT_BUDGET,
+    { descending: true, seedBest: current },
+  );
+  let best = current;
+  if (soft.subset) {
+    best = considerCoverCandidate(
+      best,
+      soft.subset,
+      preferredKeys,
+      predicate,
+    );
+  }
+  // Soft finished, or we already shrank a large seed — do not burn the hard
+  // budget re-searching the same pool.
+  if (
+    soft.completed ||
+    (current && best && best.count < current.count) ||
+    (best && best.count <= 5)
+  ) {
+    return {
+      best,
+      exhausted: soft.completed || !!(best && best.count <= 5),
+    };
+  }
+  if (searchPool.length <= 24) {
+    const ex = exhaustiveMinCountValidCover(
+      searchPool,
+      needed,
+      preferredKeys,
+      predicate,
+    );
+    return {
+      best: considerCoverCandidate(best, ex, preferredKeys, predicate),
+      exhausted: true,
+    };
+  }
+  const hard = dfsMinCountValidCover(
+    searchPool,
+    needed,
+    preferredKeys,
+    predicate,
+    UDT_DFS_COMPLETE_BUDGET,
+    { descending: true, seedBest: best },
+  );
+  if (hard.subset) {
+    best = considerCoverCandidate(
+      best,
+      hard.subset,
+      preferredKeys,
+      predicate,
+    );
+  }
+  return { best, exhausted: hard.completed };
+}
+
+/**
+ * Exact k=3..5 covers on the full pool (no focus), then DFS when the best
+ * cover is still larger than 5 (or missing). Pass an existing `best` so a
+ * large focused/equal cover can be replaced by a smaller full-pool mix.
  */
 function searchExactThenDfs(
   pool: UdtCandidate[],
@@ -1012,12 +1181,18 @@ function searchExactThenDfs(
     if (current && current.count < k) {
       continue;
     }
+    // Already have a small cover from focus/DFS — only look for strictly
+    // smaller exact triples before spending the k=4,5 budget.
+    if (current && current.count <= 6 && k > 3) {
+      continue;
+    }
     const result = findExactSizeCover(
       pool,
       needed,
       preferredKeys,
       k,
       predicate,
+      current?.count,
     );
     if (!result.exhausted) {
       exactExhausted = false;
@@ -1029,61 +1204,20 @@ function searchExactThenDfs(
       predicate,
     );
   }
-  if (current) {
+  // Small exact/focused cover — done. Only DFS when still larger than what
+  // fixed-size search can represent (or missing entirely).
+  if (current && current.count <= 6) {
     return { best: current, exhausted: exactExhausted };
   }
-  if (!exactExhausted) {
+  if (!exactExhausted && !current) {
     return { best: null, exhausted: false };
   }
-
-  const soft = dfsMinCountValidCover(
-    pool,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_VISIT_BUDGET,
-  );
-  if (soft.subset) {
-    return {
-      best: scoreCover(soft.subset, preferredKeys),
-      exhausted: soft.completed,
-    };
-  }
-  if (soft.completed) {
-    return { best: null, exhausted: true };
-  }
-  if (pool.length <= 24) {
-    const ex = exhaustiveMinCountValidCover(
-      pool,
-      needed,
-      preferredKeys,
-      predicate,
-    );
-    return {
-      best: ex ? scoreCover(ex, preferredKeys) : null,
-      exhausted: true,
-    };
-  }
-  const hard = dfsMinCountValidCover(
-    pool,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_COMPLETE_BUDGET,
-  );
-  if (hard.subset) {
-    return {
-      best: scoreCover(hard.subset, preferredKeys),
-      exhausted: hard.completed,
-    };
-  }
-  return { best: null, exhausted: hard.completed };
+  return improveWithDfs(pool, needed, preferredKeys, predicate, current);
 }
 
 /**
- * Search fixed sizes 3–5 then bounded DFS on `searchPool`. Returns best cover,
- * or `{ subset: null, exhausted: true }` when the pool was fully explored with
- * no cover, or `{ subset: null, exhausted: false }` when the budget ran out.
+ * Search fixed sizes 3–5 then DFS on `searchPool`. Do not return a large
+ * equal-amount/focused cover before DFS — size 6+ mixed covers live there.
  */
 function searchFixedThenDfs(
   searchPool: UdtCandidate[],
@@ -1097,6 +1231,11 @@ function searchFixedThenDfs(
     if (current && current.count < k) {
       continue;
     }
+    // Large equal-amount seed: only try focused triples here; DFS finds size
+    // 6+, and exact full-pool search handles 4–5 if a smaller cover exists.
+    if (current && current.count > 5 && k > 3) {
+      continue;
+    }
     current = considerCoverCandidate(
       current,
       findFixedSizeCover(searchPool, needed, preferredKeys, k, predicate),
@@ -1104,63 +1243,19 @@ function searchFixedThenDfs(
       predicate,
     );
   }
-  if (current) {
+  if (current && current.count <= 5) {
     return { best: current, exhausted: true };
   }
-
-  const soft = dfsMinCountValidCover(
-    searchPool,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_VISIT_BUDGET,
-  );
-  if (soft.subset) {
-    return {
-      best: scoreCover(soft.subset, preferredKeys),
-      exhausted: soft.completed,
-    };
-  }
-  if (soft.completed) {
-    return { best: null, exhausted: true };
-  }
-  if (searchPool.length <= 24) {
-    const ex = exhaustiveMinCountValidCover(
-      searchPool,
-      needed,
-      preferredKeys,
-      predicate,
-    );
-    return {
-      best: ex ? scoreCover(ex, preferredKeys) : null,
-      exhausted: true,
-    };
-  }
-  const hard = dfsMinCountValidCover(
-    searchPool,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_COMPLETE_BUDGET,
-  );
-  if (hard.subset) {
-    return {
-      best: scoreCover(hard.subset, preferredKeys),
-      exhausted: hard.completed,
-    };
-  }
-  return { best: null, exhausted: hard.completed };
+  return improveWithDfs(searchPool, needed, preferredKeys, predicate, current);
 }
 
 /**
  * Find a minimum-count u128-valid cover of 3+ cells.
  *
- * Equal-amount groups are a candidate only — they must not hide a smaller or
- * same-size mixed cover. For n≤20, exhaustive search wins. For larger pools,
- * an amount-preserving focused fixed-size search (k=3..5) is the fast path.
- * If a reduced pool misses, exact full-pool k-cover search (O(n²) triples;
- * budgeted k=4,5) considers every remaining candidate before fail-closed —
- * raising focus cutoffs alone can always be exceeded by more distractors.
+ * Equal-amount / focused covers are candidates only — a large cover must not
+ * skip exact full-pool search that can find a smaller mix outside the focus.
+ * DFS runs when the best cover still has more than 5 cells. Inconclusive
+ * exact search must not reject a wallet that already has a valid cover.
  */
 function findMinCountValidCover(
   candidates: UdtCandidate[],
@@ -1191,8 +1286,6 @@ function findMinCountValidCover(
     return best?.subset ?? null;
   }
 
-  // Search k even when best.count === k so same-size mixed covers are compared.
-  // Skip only when we already have a strictly smaller cover.
   const focused = buildFocusedSearchPool(pool);
   const primary = searchFixedThenDfs(
     focused,
@@ -1202,30 +1295,41 @@ function findMinCountValidCover(
     best,
   );
   best = primary.best;
+
+  // Always try exact full-pool improvement when focus was a proper subset or
+  // the best cover is still larger than the exact k=3..5 window / missing.
+  const needsExact =
+    !best ||
+    best.count > 3 ||
+    focused.length < pool.length;
+  if (needsExact) {
+    const exact = searchExactThenDfs(
+      pool,
+      needed,
+      preferredKeys,
+      predicate,
+      best,
+    );
+    best = exact.best;
+    if (!best && exact.exhausted) {
+      return null;
+    }
+    if (!best && !exact.exhausted) {
+      throw new Error(
+        `xUDT input selection search exceeded bounds without finding a u128-valid ` +
+          `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
+      );
+    }
+    // Have a cover: even if exact was inconclusive, do not reject the wallet.
+    return best!.subset;
+  }
+
   if (best) {
     return best.subset;
   }
-
-  // Reduced pool found nothing. Only treat that as impossible when it held
-  // every candidate; otherwise search the full pool with exact bounded methods.
   if (primary.exhausted && focused.length >= pool.length) {
     return null;
   }
-
-  const exact = searchExactThenDfs(
-    pool,
-    needed,
-    preferredKeys,
-    predicate,
-    null,
-  );
-  if (exact.best) {
-    return exact.best.subset;
-  }
-  if (exact.exhausted) {
-    return null;
-  }
-
   throw new Error(
     `xUDT input selection search exceeded bounds without finding a u128-valid ` +
       `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
@@ -1280,8 +1384,10 @@ type DfsCoverResult = {
 };
 
 /**
- * DFS over candidates sorted by ascending amount so near-MAX cells are tried
- * later and cannot block a multi-small-cell cover.
+ * DFS over candidates. Default ascending amount so near-MAX cells are tried
+ * later and cannot block a multi-small-cell cover. Pass `descending` +
+ * `seedBest` when improving a large cover — large amounts first, only accept
+ * strictly fewer cells than the seed.
  *
  * When `predicate` fails on an amount-covering subset, the search keeps adding
  * cells (a longer fundable superset may exist). It stops extending only after
@@ -1293,20 +1399,28 @@ function dfsMinCountValidCover(
   preferredKeys: Set<string>,
   predicate: ((subset: UdtCandidate[]) => boolean) | undefined,
   visitBudget: number,
+  opts?: { descending?: boolean; seedBest?: CoverScore | null },
 ): DfsCoverResult {
-  const order = [...candidates].sort((a, b) =>
-    a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0,
-  );
+  const order = opts?.descending
+    ? sortByAmountDesc(candidates)
+    : sortByAmountAsc(candidates);
   // Holder so closure assignments stay visible to TypeScript after DFS returns.
   const state: {
     best: CoverScore | null;
     visits: number;
     truncated: boolean;
-  } = { best: null, visits: 0, truncated: false };
+    stop: boolean;
+  } = {
+    best: opts?.seedBest ?? null,
+    visits: 0,
+    truncated: false,
+    stop: false,
+  };
+  const seedCount = opts?.seedBest?.count;
   const current: UdtCandidate[] = [];
 
   const dfs = (start: number, sum: bigint): void => {
-    if (state.truncated) {
+    if (state.truncated || state.stop) {
       return;
     }
     state.visits++;
@@ -1315,6 +1429,10 @@ function dfsMinCountValidCover(
       return;
     }
     if (state.best && current.length >= state.best.count) {
+      return;
+    }
+    // Improving a seed: never grow past seedCount-1.
+    if (seedCount !== undefined && current.length >= seedCount) {
       return;
     }
 
@@ -1330,6 +1448,11 @@ function dfsMinCountValidCover(
             : isBetterSmallCover(score, state.best))
         ) {
           state.best = score;
+          // First improvement over a large seed is enough — do not spend the
+          // rest of the budget hunting marginal ties among C(n,k) subsets.
+          if (seedCount !== undefined && score.count < seedCount) {
+            state.stop = true;
+          }
         }
         // Predicate satisfied (or none): longer supersets have more cells and
         // cannot improve the minimum-count objective.
@@ -1340,7 +1463,7 @@ function dfsMinCountValidCover(
     }
 
     for (let i = start; i < order.length; i++) {
-      if (state.truncated) {
+      if (state.truncated || state.stop) {
         return;
       }
       const c = order[i]!;
@@ -1358,6 +1481,13 @@ function dfsMinCountValidCover(
       // Once we already have a best count, skip extensions that cannot beat it
       if (state.best && current.length >= state.best.count) {
         return;
+      }
+      if (
+        seedCount !== undefined &&
+        current.length + 1 >= seedCount &&
+        next < needed
+      ) {
+        continue;
       }
       current.push(c);
       dfs(i + 1, next);

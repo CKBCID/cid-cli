@@ -5,6 +5,10 @@ import type {
   TimeoutReclaimResult,
 } from "./types.js";
 import {
+  requireAllInputsLive,
+  signerSkippingSpentCells,
+} from "./liveSigner.js";
+import {
   TIMEOUT_BLOCKS,
   fromCkbScript,
   isStandardXUdt,
@@ -259,58 +263,6 @@ async function ensureEmbeddedUserLockInput(
 }
 
 /**
- * CCC `completeInputsByCapacity` / `completeFeeBy` collect via `signer.findCells`,
- * which yields the client cache first and does not check liveness. Skip spent
- * cells (User Lock, AnyoneCanPay, or any other) so fee completion cannot add them.
- * RPC errors from `getCellLive` propagate.
- */
-function signerSkippingSpentCells(signer: ccc.Signer): ccc.Signer {
-  const client = signer.client;
-  return new Proxy(signer, {
-    get(target, prop, receiver) {
-      if (prop === "findCells") {
-        return async function* (
-          ...args: Parameters<ccc.Signer["findCells"]>
-        ): AsyncGenerator<ccc.Cell> {
-          for await (const cell of target.findCells(...args)) {
-            const live = await client.getCellLive(cell.outPoint, true);
-            if (!live) {
-              continue;
-            }
-            yield live.cellOutput?.lock ? live : cell;
-          }
-        };
-      }
-      const value = Reflect.get(target, prop, receiver);
-      if (typeof value === "function") {
-        return (value as (...a: unknown[]) => unknown).bind(target);
-      }
-      return value;
-    },
-  });
-}
-
-/**
- * Confirm every transaction input is still live. Used after fee completion so a
- * spent cached cell that bypassed findCells filtering cannot remain. RPC errors
- * propagate.
- */
-async function requireAllInputsLive(
-  tx: ccc.Transaction,
-  client: ccc.Client,
-): Promise<void> {
-  for (const input of tx.inputs) {
-    const live = await client.getCellLive(input.previousOutput, true);
-    if (!live) {
-      throw new Error(
-        `Timeout reclaim input is not live: ${input.previousOutput.txHash}#${Number(input.previousOutput.index)}. ` +
-          "CCC may have selected a spent cell from the client cache.",
-      );
-    }
-  }
-}
-
-/**
  * Collect fee inputs / change the same way `reclaimTimeout` does after the
  * skeleton and header deps are in place.
  */
@@ -332,7 +284,7 @@ async function completeTimeoutReclaimFee(
   await tx.completeInputsByCapacity(feeSigner);
   await tx.completeFeeBy(feeSigner, feeRate);
 
-  await requireAllInputsLive(tx, client);
+  await requireAllInputsLive(tx, client, "Timeout reclaim");
 
   // Re-check after coin selection (ACP-only selection must not strip the User Lock)
   if (!(await transactionHasLockInput(tx, client, userLock))) {

@@ -1630,6 +1630,143 @@ describe("getIntention status detection", () => {
     // Should be digest_incompatible (no process pair, refund to user)
     expect(result!.settlementHop).toBe("digest_incompatible");
   });
+
+  it("does not report spent when the spender is only cached committed but raw unknown (reorg)", async () => {
+    // Indexer still lists the spend; CCC cache holds committed spender body; node
+    // reports unknown with null body — must not return stale spentTxHash.
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    const processTypeHash = new Uint8Array(32);
+    processTypeHash[31] = 0x42;
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    const intentionLock = ccc.Script.from({
+      codeHash: mockConfig.cidLock.codeHash,
+      hashType: mockConfig.cidLock.hashType,
+      args: "0x" + Buffer.from(lockArgsBytes).toString("hex"),
+    });
+    const userLockScript = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+
+    const txHash = "0x" + "c1".repeat(32);
+    const spendingTxHash = "0x" + "c2".repeat(32);
+
+    const creatingTx = ccc.Transaction.from({
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: intentionLock,
+        },
+      ],
+      outputsData: ["0x"],
+    });
+
+    const spendingTx = ccc.Transaction.from({
+      inputs: [
+        {
+          previousOutput: { txHash, index: 0n },
+          since: 0n,
+        },
+      ],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: userLockScript,
+        },
+      ],
+      outputsData: ["0x"],
+    });
+
+    let liveChecks = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      requestor: {
+        async request(_method: string, params: unknown[]) {
+          const hash = params[0] as string;
+          if (hash === spendingTxHash) {
+            return {
+              transaction: null,
+              tx_status: { status: "unknown" },
+            };
+          }
+          // Creating tx still committed on the node
+          return {
+            transaction: { version: "0x0" },
+            tx_status: { status: "committed" },
+          };
+        },
+      },
+      async getCellLive() {
+        liveChecks++;
+        // After reorg the Intention may be live again on a later check
+        if (liveChecks >= 3) {
+          return ccc.Cell.from({
+            outPoint: { txHash, index: 0 },
+            cellOutput: {
+              capacity: 100_00000000n,
+              lock: intentionLock,
+            },
+            outputData: "0x",
+          });
+        }
+        return undefined;
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed",
+            transaction: creatingTx,
+          };
+        }
+        if (hash === spendingTxHash) {
+          // Stale CCC cache: still looks committed
+          return {
+            status: "committed",
+            transaction: spendingTx,
+            blockNumber: 2000n,
+          };
+        }
+        return null;
+      },
+      async *findTransactions(key: {
+        script?: ccc.ScriptLike;
+        scriptType?: string;
+        scriptSearchMode?: string;
+      }) {
+        if (key.script && key.scriptType === "lock" && key.scriptSearchMode === "exact") {
+          const searchScript = ccc.Script.from(key.script);
+          if (searchScript.args === intentionLock.args) {
+            yield {
+              txHash: spendingTxHash,
+              blockNumber: 2000n,
+              txIndex: 1,
+              ioIndex: 0,
+              ioType: "input",
+            };
+          }
+        }
+      },
+    } as unknown as ccc.Client;
+
+    const result = await getIntention(mockClient, mockConfig, txHash, 0);
+    expect(result).not.toBeNull();
+    expect(result!.status).not.toBe("spent");
+    expect(result!.spentTxHash).toBeUndefined();
+    // Live again after reorg, or unknown if still not live — never stale spent
+    expect(["live", "unknown"]).toContain(result!.status);
+  });
 });
 
 function createMockCell(index: number): ccc.Cell {

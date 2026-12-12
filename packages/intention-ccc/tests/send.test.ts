@@ -58,6 +58,11 @@ function createFundingSigner(opts: {
   lockArgs?: string;
   feeRate?: bigint | Error;
   cellCapacities?: bigint[];
+  cells?: ccc.Cell[];
+  /** OutPoints that getCellLive reports as spent (cache stale). */
+  spentOutPoints?: Set<string>;
+  /** Extra cells for getCell/getCellLive that findCells may also yield. */
+  findCellsYield?: ccc.Cell[];
 }) {
   const lock = ccc.Script.from({
     codeHash: "0x" + "11".repeat(32),
@@ -65,13 +70,25 @@ function createFundingSigner(opts: {
     args: opts.lockArgs ?? "0xaabb",
   });
   const caps = opts.cellCapacities ?? [10_000_000_000_000n];
-  const cells = caps.map((capacity, i) =>
-    ccc.Cell.from({
-      outPoint: { txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32), index: 0 },
-      cellOutput: { capacity, lock },
-      outputData: "0x",
-    }),
-  );
+  const cells =
+    opts.cells ??
+    caps.map((capacity, i) =>
+      ccc.Cell.from({
+        outPoint: { txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32), index: 0 },
+        cellOutput: { capacity, lock },
+        outputData: "0x",
+      }),
+    );
+  const findYield = opts.findCellsYield ?? cells;
+  const spent = opts.spentOutPoints ?? new Set<string>();
+  const outKey = (txHash: string, index: number | bigint) =>
+    `${txHash}#${Number(index)}`;
+  const knownCells = [...cells];
+  for (const c of findYield) {
+    if (!knownCells.some((k) => k.outPoint.txHash === c.outPoint.txHash && Number(k.outPoint.index) === Number(c.outPoint.index))) {
+      knownCells.push(c);
+    }
+  }
 
   const getFeeRate = vi.fn(async () => {
     if (opts.feeRate instanceof Error) throw opts.feeRate;
@@ -100,9 +117,20 @@ function createFundingSigner(opts: {
     async getCell(outPoint: { txHash: string; index: number | bigint }) {
       const index = Number(outPoint.index);
       return (
-        cells.find(
+        knownCells.find(
           (c) => c.outPoint.txHash === outPoint.txHash && Number(c.outPoint.index) === index,
         ) ?? null
+      );
+    },
+    async getCellLive(outPoint: { txHash: string; index: number | bigint }) {
+      if (spent.has(outKey(outPoint.txHash, outPoint.index))) {
+        return undefined;
+      }
+      const index = Number(outPoint.index);
+      return (
+        knownCells.find(
+          (c) => c.outPoint.txHash === outPoint.txHash && Number(c.outPoint.index) === index,
+        ) ?? undefined
       );
     },
   };
@@ -116,8 +144,8 @@ function createFundingSigner(opts: {
       return [{ script: lock }];
     },
     async *findCells() {
-      for (const cell of cells) {
-        if (!cell.cellOutput.type) yield cell;
+      for (const cell of findYield) {
+        yield cell;
       }
     },
     async prepareTransaction(txLike: ccc.TransactionLike) {
@@ -136,12 +164,12 @@ function createFundingSigner(opts: {
       }
       return tx;
     },
-    async sendTransaction() {
+    async sendTransaction(txLike?: ccc.TransactionLike) {
       return "0x" + "aa".repeat(32);
     },
   } as unknown as ccc.Signer;
 
-  return { signer, getFeeRate, lock, cells };
+  return { signer, getFeeRate, lock, cells, client };
 }
 
 describe("sendIntention validation", () => {
@@ -832,5 +860,161 @@ describe("estimateIntentionCost adaptive collection", () => {
     expect(cost).toBeGreaterThan(capacity);
     // Closely tracks intentionCapacity + fee (change is returned)
     expect(cost - capacity).toBeLessThan(1_000_000_000n); // fee << 10 CKB at rate 1000
+  });
+
+  it("skips a spent cached capacity cell and uses a live replacement for send and estimate", async () => {
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const spentCached = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "e1".repeat(32), index: 0 },
+      cellOutput: { capacity: 2000_0000_0000n, lock },
+      outputData: "0x",
+    });
+    const liveReplacement = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "e2".repeat(32), index: 0 },
+      cellOutput: { capacity: 2000_0000_0000n, lock },
+      outputData: "0x",
+    });
+
+    const { signer, client } = createFundingSigner({
+      cells: [liveReplacement],
+      findCellsYield: [spentCached, liveReplacement],
+      spentOutPoints: new Set([`${spentCached.outPoint.txHash}#0`]),
+    });
+
+    const estimate = await estimateIntentionCost(
+      signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      undefined,
+      1000n,
+    );
+
+    let builtTx: ccc.Transaction | undefined;
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    await sendIntention(
+      sendSigner,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      undefined,
+      1000n,
+    );
+
+    expect(builtTx).toBeDefined();
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === spentCached.outPoint.txHash,
+      ),
+    ).toBe(false);
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === liveReplacement.outPoint.txHash,
+      ),
+    ).toBe(true);
+    const fee = await builtTx!.getFee(client as unknown as ccc.Client);
+    expect(estimate).toBe(capacity + fee);
+  });
+
+  it("skips a spent cached xUDT cell during UDT collection", async () => {
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const spentUdt = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "e3".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_0000_0000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(5_000_000n, 16)),
+    });
+    const liveUdt = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "e4".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_0000_0000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(5_000_000n, 16)),
+    });
+    const liveCap = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "e5".repeat(32), index: 0 },
+      cellOutput: { capacity: 10_000_000_000_000n, lock },
+      outputData: "0x",
+    });
+
+    const { signer, client } = createFundingSigner({
+      cells: [liveUdt, liveCap],
+      findCellsYield: [spentUdt, liveUdt, liveCap],
+      spentOutPoints: new Set([`${spentUdt.outPoint.txHash}#0`]),
+    });
+
+    const xUdt = { typeScript: xUdtType, amount: 1_000_000n };
+    let builtTx: ccc.Transaction | undefined;
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    const estimate = await estimateIntentionCost(
+      signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      xUdt,
+      1000n,
+    );
+    await sendIntention(
+      sendSigner,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      xUdt,
+      1000n,
+    );
+
+    expect(builtTx).toBeDefined();
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === spentUdt.outPoint.txHash,
+      ),
+    ).toBe(false);
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === liveUdt.outPoint.txHash,
+      ),
+    ).toBe(true);
+    expect(estimate).toBe(capacity + (await builtTx!.getFee(client as unknown as ccc.Client)));
+  });
+
+  it("propagates getCellLive RPC errors during funding collection", async () => {
+    const { signer, client } = createFundingSigner({});
+    (client as { getCellLive: unknown }).getCellLive = async () => {
+      throw new Error("RPC get_live_cell failed during send");
+    };
+
+    await expect(
+      estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n),
+    ).rejects.toThrow(/RPC get_live_cell failed during send/);
   });
 });

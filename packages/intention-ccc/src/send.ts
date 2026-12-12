@@ -6,6 +6,10 @@ import type {
   XUdtAsset,
 } from "./types.js";
 import {
+  requireAllInputsLive,
+  signerSkippingSpentCells,
+} from "./liveSigner.js";
+import {
   assertXUdtAmount,
   encodeXUdtAmount,
   isStandardXUdt,
@@ -164,9 +168,11 @@ async function buildCompletedIntentionTx(
     await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
   }
 
-  // Complete inputs / change / fee (prepareTransaction adds lock deps + witnesses)
+  // Complete inputs / change / fee (prepareTransaction adds lock deps + witnesses).
+  // Skip spent CCC-cache cells for both UDT and capacity collection.
+  const fundingSigner = signerSkippingSpentCells(signer);
   if (xUdt) {
-    await tx.completeInputsByUdt(signer, xUdt.typeScript, 0n);
+    await tx.completeInputsByUdt(fundingSigner, xUdt.typeScript, 0n);
 
     const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdt.typeScript);
     const outputsUdtBalance = tx.getOutputsUdtBalance(xUdt.typeScript);
@@ -182,8 +188,10 @@ async function buildCompletedIntentionTx(
       );
     }
   }
-  await tx.completeInputsByCapacity(signer);
-  await tx.completeFeeBy(signer, feeRate);
+  await tx.completeInputsByCapacity(fundingSigner);
+  await tx.completeFeeBy(fundingSigner, feeRate);
+
+  await requireAllInputsLive(tx, client, "Intention send");
 
   return tx;
 }

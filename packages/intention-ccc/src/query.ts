@@ -486,8 +486,8 @@ export async function getIntention(
       outPoint: { txHash, index },
     });
 
-    // Still not live → spent OR indexer lag
-    // Verify by finding the spending transaction
+    // Still not live → spent OR indexer lag / reorg
+    // Verify by finding a *committed* spending transaction (raw re-check).
     // If indexer/RPC fails, the error propagates to the caller
     const spendingInfo = await findSpendingTransaction(
       client,
@@ -496,16 +496,24 @@ export async function getIntention(
     );
 
     if (spendingInfo) {
-      // Found spending tx -> definitely spent
+      // Found committed spending tx -> definitely spent
       // Pass spendingInfo to avoid double lookup in decodeIntentionCell
       return decodeIntentionCell(client, cell, "spent", spendingInfo);
-    } else {
-      // No spending tx found (empty result from successful lookup)
-      // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
-      // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
-      // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
-      return decodeIntentionCell(client, cell, "unknown");
     }
+
+    // No committed spender — after a reorg the cell may be live again, or the
+    // indexer may still lag. Prefer live when getCellLive confirms; else unknown.
+    const againLive = await client.getCellLive({ txHash, index }, true);
+    if (againLive) {
+      if (!isCidIntentionLock(againLive.cellOutput.lock, config)) {
+        return null;
+      }
+      return decodeIntentionCell(client, againLive, "live");
+    }
+
+    // Empty spend search / non-committed spender + still not live
+    // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
+    return decodeIntentionCell(client, cell, "unknown");
   }
 
   return null;
@@ -591,8 +599,14 @@ async function decodeIntentionCell(
 
 /**
  * Find the transaction that spent a given outpoint using CCC indexer.
- * 
- * @returns The spending transaction if found, null if not found (empty result)
+ *
+ * Only returns a spender that is still CCC-/node-`committed` after the same
+ * raw requestor re-check used for creating transactions. A reorg can leave the
+ * indexer listing a spend while the node reports the spender as `unknown` /
+ * `rejected` (and CCC may still cache a committed body) — those must not be
+ * treated as confirmed spends.
+ *
+ * @returns The spending transaction if found and still committed, null otherwise
  * @throws Error if indexer/RPC lookup fails (network errors, etc.)
  */
 export async function findSpendingTransaction(
@@ -616,21 +630,25 @@ export async function findSpendingTransaction(
 
   // Check each transaction to see if it spends our specific outpoint
   for await (const txInfo of iterator) {
-    const txWithStatus = await client.getTransaction(txInfo.txHash);
-    if (txWithStatus) {
-      const tx = txWithStatus.transaction;
-      for (const input of tx.inputs) {
-        if (
-          input.previousOutput?.txHash === outPoint.txHash &&
-          Number(input.previousOutput?.index) === Number(outPoint.index)
-        ) {
-          return { txHash: txInfo.txHash, tx };
-        }
+    // Resolve status the same way as creating txs (raw re-check when cached)
+    const resolved = await resolveCreatingTransaction(client, txInfo.txHash);
+    if (resolved.outcome !== "present" || resolved.status !== "committed") {
+      // Pending / proposed / rejected / unknown / absent — not a confirmed spend
+      continue;
+    }
+
+    const tx = resolved.response.transaction;
+    for (const input of tx.inputs) {
+      if (
+        input.previousOutput?.txHash === outPoint.txHash &&
+        Number(input.previousOutput?.index) === Number(outPoint.index)
+      ) {
+        return { txHash: txInfo.txHash, tx };
       }
     }
   }
 
-  // Not found (empty result) - this is not an error
+  // Not found (empty result) or no committed spender - this is not an error
   return null;
 }
 

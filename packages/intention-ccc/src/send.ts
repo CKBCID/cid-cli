@@ -1212,9 +1212,11 @@ function improveWithDfs(
 /**
  * Exact covers on the full pool, interleaved with DFS for size 6+.
  *
- * Order: k=3 → mid-amount DFS (size 6+) → k=4 → k=5 → DFS again if needed.
- * k=4/5 before DFS burned the budget on near-MAX/2 distractors and skipped
- * the only 6-cell mix; skipping k=4/5 after a failed DFS missed real quads.
+ * Order: k=3 → mid-amount DFS (only when still >6 or missing) → k=4 → k=5 →
+ * DFS again if needed. A mid-amount size-6 cover must not skip exact k=4/5:
+ * a strictly smaller fundable cover may exist elsewhere in the live set.
+ * k=4/5 before any DFS burned the budget on near-MAX/2 distractors and
+ * skipped the only 6-cell mix.
  */
 function searchExactThenDfs(
   pool: UdtCandidate[],
@@ -1228,13 +1230,8 @@ function searchExactThenDfs(
   let dfsExhausted = true;
 
   const runExact = (k: 3 | 4 | 5): void => {
-    if (current && current.count < k) {
-      return;
-    }
-    // Already ≤6: focused/DFS found a small cover. Full-pool k=4/5 is only
-    // for beating larger seeds (e.g. equal-amount 17); otherwise it burns the
-    // budget proving no smaller cover exists.
-    if (current && current.count <= 6 && k > 3) {
+    // Only search for a strictly smaller cover than the current best.
+    if (current && current.count <= k) {
       return;
     }
     const result = findExactSizeCover(
@@ -1261,8 +1258,10 @@ function searchExactThenDfs(
     return { best: current, exhausted: exactExhausted };
   }
 
-  // Size 6+ before expensive k=4/5.
-  if (!current || current.count > 5) {
+  // Size 7+ (or no cover yet): mid-amount DFS before expensive k=4/5.
+  // When best is already 4–6, skip DFS and look for a strictly smaller exact
+  // cover — a mid-amount size-6 must not hide a full-pool quad.
+  if (!current || current.count > 6) {
     const dfs = improveWithDfs(
       pool,
       needed,
@@ -1376,11 +1375,10 @@ function findMinCountValidCover(
   );
   best = primary.best;
 
-  // Full-pool exact/DFS when missing a cover, or when the best is still larger
-  // than 6 (exact k=3..5 + mid-amount DFS can shrink it). A focused size-6
-  // cover is already small enough that re-scanning the full pool for k=3 is
-  // wasted work when no smaller cover exists.
-  const needsExact = !best || best.count > 6;
+  // Full-pool exact/DFS when missing a cover, or when a focused/mid cover of
+  // size 4–6 might hide a strictly smaller fundable cover elsewhere (exact
+  // k < best.count). Do not treat a size-6 mid-amount hit as final.
+  const needsExact = !best || best.count > 3;
   if (needsExact) {
     const exact = searchExactThenDfs(
       pool,

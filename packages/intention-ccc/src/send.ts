@@ -869,11 +869,14 @@ function sortByAmountDesc(pool: UdtCandidate[]): UdtCandidate[] {
 /**
  * Exact fixed-size cover on `pool` with no focus trim.
  *
- * Any u128-valid cover contains at most one cell with amount > MAX/2. Search
- * (1) among cells ≤ MAX/2, then (2) each >MAX/2 cell plus a (k-1)-cover of the
- * rest. That keeps tiny pads from being paired with near-MAX distractors in a
- * way that burns the visit budget before a mixed cover is tried, without an
- * unsafe feasibility filter that can drop required cells.
+ * Any u128-valid cover contains at most one cell with amount > MAX/2, and at
+ * most two cells with amount > needed/3. Search:
+ * (1) among cells ≤ MAX/2, via a needed/3 high/low split so near-half
+ *     distractors cannot bury a low-amount quad under a descending DFS;
+ * (2) each >MAX/2 cell plus a (k-1)-cover of the rest.
+ *
+ * An improvement pass (priorBestCount set) must not abort before a strictly
+ * smaller cover is found or the search completes / hits the visit budget.
  */
 function findExactSizeCover(
   pool: UdtCandidate[],
@@ -881,9 +884,14 @@ function findExactSizeCover(
   preferredKeys: Set<string>,
   size: 3 | 4 | 5,
   predicate?: (subset: UdtCandidate[]) => boolean,
-  /** When improving an existing cover, use a tighter budget for k≥4. */
+  /**
+   * Prior cover size when searching for a strictly smaller cover. Kept for
+   * callers; improvement passes use the full visit budget and must not
+   * early-exit until a smaller cover is found or the search completes.
+   */
   priorBestCount?: number,
 ): { subset: UdtCandidate[] | null; exhausted: boolean } {
+  void priorBestCount;
   const halfMax = XUDT_AMOUNT_MAX / 2n;
   const rest = pool.filter(
     (c) => c.amount <= halfMax && c.amount <= XUDT_AMOUNT_MAX,
@@ -895,10 +903,10 @@ function findExactSizeCover(
   const state: { best: CoverScore | null } = { best: null };
   let visits = 0;
   let truncated = false;
-  const visitBudget =
-    priorBestCount !== undefined && size >= 4
-      ? Math.min(UDT_EXACT_VISIT_BUDGET, 200_000)
-      : UDT_EXACT_VISIT_BUDGET;
+  // Improvement passes still get the full budget: a tighter cap plus early
+  // exit previously abandoned k=4 before reaching low-amount quads behind
+  // near-half distractor roots.
+  const visitBudget = UDT_EXACT_VISIT_BUDGET;
   const budgeted = (): boolean => {
     visits++;
     if (visits > visitBudget) {
@@ -936,6 +944,22 @@ function findExactSizeCover(
   ): void => {
     if (k <= 0 || cells.length < k || truncated) {
       return;
+    }
+    const baseSum0 = base.reduce((a, c) => a + c.amount, 0n);
+    if (k > 0) {
+      // Feasibility prune: skip branches where even the k largest cells cannot
+      // reach `needed` (near-half distractor + mid/ones often cannot).
+      const top = sortByAmountDesc(cells);
+      let maxExtra = 0n;
+      for (let i = 0; i < k; i++) {
+        maxExtra += top[i]!.amount;
+      }
+      if (baseSum0 + maxExtra < needed) {
+        return;
+      }
+      if (baseSum0 > XUDT_AMOUNT_MAX) {
+        return;
+      }
     }
     if (k === 1) {
       for (const c of cells) {
@@ -1012,64 +1036,133 @@ function findExactSizeCover(
       return;
     }
 
-    // k=4 or nested remainder: largest amounts first within `cells`.
-    const s = sortByAmountDesc(cells);
-    const n = s.length;
-    const chosen: UdtCandidate[] = [];
-    const dfs = (start: number, sum: bigint): boolean => {
-      if (truncated) {
-        return false;
+    // k=4+: remaining needed after `base` — at most two cells > rem/3.
+    const baseSum = base.reduce((a, c) => a + c.amount, 0n);
+    const remNeeded = needed - baseSum;
+    if (remNeeded <= 0n) {
+      return;
+    }
+    const thirdCap = remNeeded / 3n;
+    const highs = sortByAmountAsc(
+      cells.filter((c) => c.amount > thirdCap && c.amount <= XUDT_AMOUNT_MAX),
+    );
+    const lows = cells.filter((c) => c.amount <= thirdCap);
+
+    const dfsLows = (
+      pool: UdtCandidate[],
+      pick: number,
+      prefix: UdtCandidate[],
+    ): void => {
+      if (pick <= 3) {
+        exactOn(pool, pick, prefix);
+        return;
       }
-      if (chosen.length === k) {
-        accept([...base, ...chosen]);
-        return true;
-      }
-      for (let i = start; i < n; i++) {
-        if (!budgeted()) {
+      // Nested k≥4 on lows only (no further >rem/3 cells).
+      const s = sortByAmountDesc(pool);
+      const n = s.length;
+      const chosen: UdtCandidate[] = [];
+      const dfs = (start: number, sum: bigint): boolean => {
+        if (truncated) {
           return false;
         }
-        const c = s[i]!;
-        const next = sum + c.amount;
-        if (next > XUDT_AMOUNT_MAX) {
-          continue;
-        }
-        const remain = k - chosen.length - 1;
-        if (remain > 0 && i + remain >= n) {
-          break;
-        }
-        if (remain === 0 && next < needed) {
-          continue;
-        }
-        if (remain > 0) {
-          let maxExtra = 0n;
-          for (let j = 1; j <= remain; j++) {
-            maxExtra += s[i + j]!.amount;
-          }
-          if (next + maxExtra < needed) {
-            continue;
-          }
-        }
-        chosen.push(c);
-        if (!dfs(i + 1, next)) {
-          chosen.pop();
-          return false;
-        }
-        chosen.pop();
-        if (
-          chosen.length === 0 &&
-          visits > visitBudget / 10 &&
-          (state.best || priorBestCount !== undefined)
-        ) {
-          // Found a cover, or only improving — do not enumerate the rest of C(n,k).
+        if (chosen.length === pick) {
+          accept([...prefix, ...chosen]);
           return true;
         }
-      }
-      return true;
+        for (let i = start; i < n; i++) {
+          if (!budgeted()) {
+            return false;
+          }
+          const c = s[i]!;
+          const next = sum + c.amount;
+          if (next > XUDT_AMOUNT_MAX) {
+            continue;
+          }
+          const remain = pick - chosen.length - 1;
+          if (remain > 0 && i + remain >= n) {
+            break;
+          }
+          if (remain === 0 && next < needed) {
+            continue;
+          }
+          if (remain > 0) {
+            let maxExtra = 0n;
+            for (let j = 1; j <= remain; j++) {
+              maxExtra += s[i + j]!.amount;
+            }
+            if (next + maxExtra < needed) {
+              continue;
+            }
+          }
+          chosen.push(c);
+          if (!dfs(i + 1, next)) {
+            chosen.pop();
+            return false;
+          }
+          chosen.pop();
+          // Only stop early once a cover of this size exists — never because
+          // this is merely an improvement pass over a larger prior cover.
+          if (
+            chosen.length === 0 &&
+            visits > visitBudget / 10 &&
+            state.best
+          ) {
+            return true;
+          }
+        }
+        return true;
+      };
+      dfs(0, prefix.reduce((a, c) => a + c.amount, 0n));
     };
-    dfs(0, base.reduce((a, c) => a + c.amount, 0n));
+
+    // 0 highs: all from lows.
+    dfsLows(lows, k, base);
+    // 1 high — smaller highs first so MAX/3+ε beats near-half distractors.
+    for (const h of highs) {
+      if (truncated) {
+        return;
+      }
+      const withH = baseSum + h.amount;
+      if (withH > XUDT_AMOUNT_MAX) {
+        continue;
+      }
+      if (withH >= needed && k === 1) {
+        accept([...base, h]);
+        continue;
+      }
+      dfsLows(lows, k - 1, [...base, h]);
+      if (state.best && visits > visitBudget / 10) {
+        return;
+      }
+    }
+    // 2 highs.
+    for (let i = 0; i < highs.length; i++) {
+      for (let j = i + 1; j < highs.length; j++) {
+        if (truncated) {
+          return;
+        }
+        const h1 = highs[i]!;
+        const h2 = highs[j]!;
+        const sum2 = baseSum + h1.amount + h2.amount;
+        if (sum2 > XUDT_AMOUNT_MAX) {
+          continue;
+        }
+        if (sum2 >= needed && k === 2) {
+          accept([...base, h1, h2]);
+          continue;
+        }
+        if (k < 2) {
+          continue;
+        }
+        dfsLows(lows, k - 2, [...base, h1, h2]);
+        if (state.best && visits > visitBudget / 10) {
+          return;
+        }
+      }
+    }
   };
 
-  // (1) covers with no cell > MAX/2 — excludes near-MAX distractors.
+  // (1) covers with no cell > MAX/2.
   exactOn(rest, size, []);
   // (2) exactly one >MAX/2 cell + (size-1) from the rest.
   if (size >= 2) {

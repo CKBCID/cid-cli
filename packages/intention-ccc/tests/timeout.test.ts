@@ -751,6 +751,140 @@ describe("reclaimTimeout header deps", () => {
     ).toBe(false);
   });
 
+  it("does not splice witnesses when removing a spent User Lock input", async () => {
+    // Lock-group witnesses sit at the first input of that lock. Removing a spent
+    // UL that was the group head must not delete that witness slot by index.
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const userLock = userLockScriptFrom(mockIntention);
+    const spentExisting = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "76".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+    const liveTyped = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "77".repeat(32), index: 0 },
+      cellOutput: {
+        capacity: 200_000_000_000n,
+        lock: userLock,
+        type: ccc.Script.from({
+          codeHash: "0x" + "dd".repeat(32),
+          hashType: "type",
+          args: "0x01",
+        }),
+      },
+      outputData: "0x",
+    });
+    const livePure = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "78".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+
+    let capturedTx: ccc.Transaction | undefined;
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getTransaction() {
+          return {
+            transaction: ccc.Transaction.from({}),
+            status: "committed",
+            blockNumber: packHeight,
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumber(height: bigint) {
+          return {
+            number: height,
+            hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getKnownScript() {
+          return { cellDeps: [] };
+        },
+        async getCellDeps() {
+          return [];
+        },
+      },
+      mockIntention,
+      {
+        userLockCells: [livePure],
+        extraCells: [spentExisting, liveTyped],
+        spentOutPoints: new Set([`${spentExisting.outPoint.txHash}#0`]),
+      },
+    ) as unknown as ccc.Client;
+
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return { script: userLock };
+      },
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        capturedTx = ccc.Transaction.from(txLike);
+        return "0x" + "bb".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    const lockGroupWitness = "0x22";
+    const realFrom = ccc.Transaction.from.bind(ccc.Transaction);
+    vi.spyOn(ccc.Transaction, "from").mockImplementation((like: ccc.TransactionLike) => {
+      const tx = realFrom(like);
+      const likeObj = like as { inputs?: unknown[]; outputs?: unknown[] };
+      if (likeObj?.inputs?.length === 1 && likeObj?.outputs?.length === 1) {
+        // inputs: [Intention, spent UL, live typed UL]
+        // witnesses: group witness at first UL (index 1)
+        tx.addInput(spentExisting);
+        tx.addInput(liveTyped);
+        tx.witnesses = ["0x11", lockGroupWitness, "0x"];
+      }
+      return tx;
+    });
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
+
+    await expect(
+      reclaimTimeout(mockSigner, mockConfig, mockIntention),
+    ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
+
+    expect(capturedTx).toBeDefined();
+    expect(
+      capturedTx!.inputs.some(
+        (input) => input.previousOutput.txHash === spentExisting.outPoint.txHash,
+      ),
+    ).toBe(false);
+    expect(
+      capturedTx!.inputs.some(
+        (input) => input.previousOutput.txHash === liveTyped.outPoint.txHash,
+      ),
+    ).toBe(true);
+    // Remaining same-lock input must keep the lock-group witness (not shifted/deleted)
+    expect(capturedTx!.witnesses[1]).toBe(lockGroupWitness);
+  });
+
   it("removes a spent embedded User Lock input before adding a live replacement", async () => {
     const packHeight = 1000n;
     const judgeHeight = 12000n;

@@ -221,10 +221,10 @@ async function ensureEmbeddedUserLockInput(
     }
     const live = await client.getCellLive(input.previousOutput, true);
     if (!live) {
+      // Remove only the input. Do not splice witnesses by input index: a lock
+      // group's witness sits at the first input of that lock, not one-per-input.
+      // prepareTransaction rebuilds lock witnesses later.
       tx.inputs.splice(i, 1);
-      if (tx.witnesses.length > i) {
-        tx.witnesses.splice(i, 1);
-      }
     }
   }
 

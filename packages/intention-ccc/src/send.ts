@@ -1092,10 +1092,28 @@ function findExactSizeCover(
 }
 
 /**
+ * Cells that can still participate in covers larger than exact k=3..5.
+ * Near-MAX/2 distractors are useful for tiny covers but starve size-6+ DFS;
+ * amounts above needed/3 belong to exact k≤5 search.
+ */
+function buildMidAmountDfsPool(
+  pool: UdtCandidate[],
+  needed: bigint,
+  limit: number = UDT_FOCUS_POOL_LIMIT,
+): UdtCandidate[] {
+  const cap = needed / 3n;
+  const mid = pool.filter((c) => c.amount > 0n && c.amount <= cap);
+  if (mid.length < 6) {
+    return buildFocusedSearchPool(pool, limit);
+  }
+  return buildFocusedSearchPool(mid, Math.min(limit, mid.length));
+}
+
+/**
  * Run soft/hard DFS to improve `current`, preferring fewer cells (e.g. size 6
  * over a 120-cell equal-amount cover). Fixed-size k=3..5 cannot represent that.
- * Seeds DFS with `current` and tries large amounts first so a small mixed
- * cover is not starved by combinations of tiny pads.
+ * Tries a mid-amount pool first so near-MAX/2 distractors cannot hide a mixed
+ * 6-cell cover, then the provided search pool.
  */
 function improveWithDfs(
   searchPool: UdtCandidate[],
@@ -1104,15 +1122,37 @@ function improveWithDfs(
   predicate: ((subset: UdtCandidate[]) => boolean) | undefined,
   current: CoverScore | null,
 ): { best: CoverScore | null; exhausted: boolean } {
-  const soft = dfsMinCountValidCover(
-    searchPool,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_VISIT_BUDGET,
-    { descending: true, seedBest: current },
-  );
+  const run = (
+    pool: UdtCandidate[],
+    seed: CoverScore | null,
+    budget: number,
+  ) =>
+    dfsMinCountValidCover(pool, needed, preferredKeys, predicate, budget, {
+      descending: true,
+      seedBest: seed,
+    });
+
   let best = current;
+
+  // Size 6+ path: search mid-amount cells before near-MAX/2 distractors.
+  const midPool = buildMidAmountDfsPool(searchPool, needed);
+  const midSoft = run(midPool, best, UDT_DFS_VISIT_BUDGET);
+  if (midSoft.subset) {
+    best = considerCoverCandidate(
+      best,
+      midSoft.subset,
+      preferredKeys,
+      predicate,
+    );
+  }
+  if (
+    (best && best.count <= 6 && (!current || best.count < current.count)) ||
+    (best && best.count <= 5)
+  ) {
+    return { best, exhausted: midSoft.completed || best.count <= 5 };
+  }
+
+  const soft = run(searchPool, best, UDT_DFS_VISIT_BUDGET);
   if (soft.subset) {
     best = considerCoverCandidate(
       best,
@@ -1145,14 +1185,19 @@ function improveWithDfs(
       exhausted: true,
     };
   }
-  const hard = dfsMinCountValidCover(
-    searchPool,
-    needed,
-    preferredKeys,
-    predicate,
-    UDT_DFS_COMPLETE_BUDGET,
-    { descending: true, seedBest: best },
-  );
+  const hardMid = run(midPool, best, UDT_DFS_COMPLETE_BUDGET);
+  if (hardMid.subset) {
+    best = considerCoverCandidate(
+      best,
+      hardMid.subset,
+      preferredKeys,
+      predicate,
+    );
+  }
+  if (best && (!current || best.count < current.count)) {
+    return { best, exhausted: hardMid.completed };
+  }
+  const hard = run(searchPool, best, UDT_DFS_COMPLETE_BUDGET);
   if (hard.subset) {
     best = considerCoverCandidate(
       best,
@@ -1165,9 +1210,11 @@ function improveWithDfs(
 }
 
 /**
- * Exact k=3..5 covers on the full pool (no focus), then DFS when the best
- * cover is still larger than 5 (or missing). Pass an existing `best` so a
- * large focused/equal cover can be replaced by a smaller full-pool mix.
+ * Exact covers on the full pool, interleaved with DFS for size 6+.
+ *
+ * Order: k=3 → mid-amount DFS (size 6+) → k=4 → k=5 → DFS again if needed.
+ * k=4/5 before DFS burned the budget on near-MAX/2 distractors and skipped
+ * the only 6-cell mix; skipping k=4/5 after a failed DFS missed real quads.
  */
 function searchExactThenDfs(
   pool: UdtCandidate[],
@@ -1178,14 +1225,17 @@ function searchExactThenDfs(
 ): { best: CoverScore | null; exhausted: boolean } {
   let current = best;
   let exactExhausted = true;
-  for (const k of [3, 4, 5] as const) {
+  let dfsExhausted = true;
+
+  const runExact = (k: 3 | 4 | 5): void => {
     if (current && current.count < k) {
-      continue;
+      return;
     }
-    // Already have a small cover from focus/DFS — only look for strictly
-    // smaller exact triples before spending the k=4,5 budget.
+    // Already ≤6: focused/DFS found a small cover. Full-pool k=4/5 is only
+    // for beating larger seeds (e.g. equal-amount 17); otherwise it burns the
+    // budget proving no smaller cover exists.
     if (current && current.count <= 6 && k > 3) {
-      continue;
+      return;
     }
     const result = findExactSizeCover(
       pool,
@@ -1204,16 +1254,45 @@ function searchExactThenDfs(
       preferredKeys,
       predicate,
     );
-  }
-  // Small exact/focused cover — done. Only DFS when still larger than what
-  // fixed-size search can represent (or missing entirely).
-  if (current && current.count <= 6) {
+  };
+
+  runExact(3);
+  if (current && current.count <= 3) {
     return { best: current, exhausted: exactExhausted };
   }
-  if (!exactExhausted && !current) {
-    return { best: null, exhausted: false };
+
+  // Size 6+ before expensive k=4/5.
+  if (!current || current.count > 5) {
+    const dfs = improveWithDfs(
+      pool,
+      needed,
+      preferredKeys,
+      predicate,
+      current,
+    );
+    dfsExhausted = dfs.exhausted;
+    current = dfs.best;
   }
-  return improveWithDfs(pool, needed, preferredKeys, predicate, current);
+
+  runExact(4);
+  if (current && current.count <= 4) {
+    return { best: current, exhausted: exactExhausted && dfsExhausted };
+  }
+
+  runExact(5);
+  if (current && current.count <= 5) {
+    return { best: current, exhausted: exactExhausted && dfsExhausted };
+  }
+
+  if (current && current.count <= 6) {
+    return { best: current, exhausted: exactExhausted && dfsExhausted };
+  }
+
+  const dfs = improveWithDfs(pool, needed, preferredKeys, predicate, current);
+  return {
+    best: dfs.best,
+    exhausted: exactExhausted && dfsExhausted && dfs.exhausted,
+  };
 }
 
 /**
@@ -1297,12 +1376,11 @@ function findMinCountValidCover(
   );
   best = primary.best;
 
-  // Always try exact full-pool improvement when focus was a proper subset or
-  // the best cover is still larger than the exact k=3..5 window / missing.
-  const needsExact =
-    !best ||
-    best.count > 3 ||
-    focused.length < pool.length;
+  // Full-pool exact/DFS when missing a cover, or when the best is still larger
+  // than 6 (exact k=3..5 + mid-amount DFS can shrink it). A focused size-6
+  // cover is already small enough that re-scanning the full pool for k=3 is
+  // wasted work when no smaller cover exists.
+  const needsExact = !best || best.count > 6;
   if (needsExact) {
     const exact = searchExactThenDfs(
       pool,
@@ -1313,19 +1391,29 @@ function findMinCountValidCover(
     );
     best = exact.best;
     if (best) {
-      // Have a cover: even if exact was inconclusive, do not reject the wallet.
       return best.subset;
     }
-    // Inconclusive or exhausted with no cover — return null so the caller can
-    // try a larger candidate set (e.g. CCC's partial selection → full pool).
-    // Throwing here would treat a subset miss as proof the wallet is unfundable.
-    return null;
+    if (exact.exhausted) {
+      return null;
+    }
+    // Full-pool search did not finish — honest bounded-search failure, not a
+    // claim that no u128-valid cover exists.
+    throw new Error(
+      `xUDT input selection search exceeded bounds without finding a u128-valid ` +
+        `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
+    );
   }
 
   if (best) {
     return best.subset;
   }
-  return null;
+  if (primary.exhausted) {
+    return null;
+  }
+  throw new Error(
+    `xUDT input selection search exceeded bounds without finding a u128-valid ` +
+      `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
+  );
 }
 
 function exhaustiveMinCountValidCover(

@@ -340,12 +340,18 @@ async function requireLiveIntentionCell(
       "Outpoint is not a live Intention for the configured CID lock",
     );
   }
-  if (
-    live.outPoint &&
-    (live.outPoint.txHash !== intentionCell.outPoint.txHash ||
-      Number(live.outPoint.index) !== Number(intentionCell.outPoint.index))
-  ) {
-    throw new Error("Live Intention outpoint does not match the requested outpoint");
+  if (live.outPoint) {
+    // CCC normalizes OutPoint hashes to lowercase; IntentionCell.outPoint.txHash
+    // is a plain string and may be uppercase from callers.
+    const requested = ccc.OutPoint.from({
+      txHash: intentionCell.outPoint.txHash,
+      index: intentionCell.outPoint.index,
+    });
+    if (!live.outPoint.eq(requested)) {
+      throw new Error(
+        "Live Intention outpoint does not match the requested outpoint",
+      );
+    }
   }
   return decodeIntentionCell(client, live, "live");
 }

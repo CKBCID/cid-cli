@@ -247,6 +247,43 @@ describe("review regressions (assets / confirmed reclaims)", () => {
     );
   });
 
+  it("accepts an uppercase caller outPoint.txHash when the live cell is lowercase", async () => {
+    // CCC normalizes OutPoint hashes; IntentionCell.outPoint.txHash may be uppercase.
+    const uppercaseHash = ("0x" + "AA".repeat(32)) as `0x${string}`;
+    const lowercaseHash = ("0x" + "aa".repeat(32)) as `0x${string}`;
+    const upperIntention: IntentionCell = {
+      ...intention,
+      outPoint: { txHash: uppercaseHash, index: 0 },
+    };
+    const { client, signer, sendTransaction } = reclaimFixture();
+    const liveLower = intentionOnChain(config, {
+      ...intention,
+      outPoint: { txHash: lowercaseHash, index: 0 },
+    });
+    client.getCellLive.mockResolvedValue(liveLower);
+    client.getCell.mockImplementation(async (outPoint: ccc.OutPointLike) => {
+      const point = ccc.OutPoint.from(outPoint);
+      if (point.txHash.toLowerCase() === lowercaseHash) {
+        return liveLower;
+      }
+      return feeCell(upperIntention, outPoint);
+    });
+    await expect(
+      reclaimTimeout(signer, config, upperIntention),
+    ).resolves.toBeDefined();
+    expect(sendTransaction).toHaveBeenCalled();
+
+    // Genuinely different outpoint is still rejected.
+    const otherLive = intentionOnChain(config, {
+      ...intention,
+      outPoint: { txHash: hash("bb"), index: 0 },
+    });
+    client.getCellLive.mockResolvedValue(otherLive);
+    await expect(
+      reclaimTimeout(signer, config, upperIntention),
+    ).rejects.toThrow(/outpoint does not match/i);
+  });
+
   it("rejects a pending creation height for timeout checks", async () => {
     const { client, sendTransaction } = reclaimFixture();
     client.getTransaction.mockResolvedValue({

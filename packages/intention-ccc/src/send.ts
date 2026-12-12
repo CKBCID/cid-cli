@@ -338,14 +338,17 @@ async function selectUdtInputsForSendableTx(
 
   const plainCkb = await sumPlainCkbCapacity(fundingSigner);
   // Occupied size of an xUDT change cell; included only for subsets with surplus.
-  const changeOccupied = occupiedCapacity(userLockScript, type, 16);
+  const udtChangeOccupied = occupiedCapacity(userLockScript, type, 16);
+  // CCC completeFeeBy may also need a plain CKB change output under the user lock.
+  const ckbChangeOccupied = occupiedCapacity(userLockScript, undefined, 0);
 
   if (
     !subsetCanFund(
       chosen,
       needed,
       intentionCapacity,
-      changeOccupied,
+      udtChangeOccupied,
+      ckbChangeOccupied,
       plainCkb,
     )
   ) {
@@ -353,7 +356,8 @@ async function selectUdtInputsForSendableTx(
       all,
       needed,
       intentionCapacity,
-      changeOccupied,
+      udtChangeOccupied,
+      ckbChangeOccupied,
       plainCkb,
       selectedKeys,
     );
@@ -366,22 +370,29 @@ async function selectUdtInputsForSendableTx(
       throw new Error(
         `Unable to select xUDT inputs that cover amount ${needed} within u128 ` +
           `(2^128 - 1) and provide enough CKB capacity for the Intention ` +
-          `(including xUDT change occupied capacity and fees).`,
+          `(including xUDT/CKB change occupied capacity and fees).`,
       );
     }
   } else {
-    // CCC may keep a large equal-amount set (≥2 inputs) even when a smaller
-    // mixed cover among all live cells is fundable — prefer the smaller set.
-    const smaller = findCapacitySufficientUdtSubset(
+    // Prefer a smaller cover, or an equally small fundable cover with more
+    // capacity — CCC's first choice can be order-dependent among same-count
+    // singles/pairs that differ only in capacity headroom.
+    const better = findCapacitySufficientUdtSubset(
       all,
       needed,
       intentionCapacity,
-      changeOccupied,
+      udtChangeOccupied,
+      ckbChangeOccupied,
       plainCkb,
       selectedKeys,
     );
-    if (smaller && smaller.length < chosen.length) {
-      chosen = smaller;
+    if (
+      better &&
+      (better.length < chosen.length ||
+        (better.length === chosen.length &&
+          sumUdtCapacities(better) > sumUdtCapacities(chosen)))
+    ) {
+      chosen = better;
     }
   }
 
@@ -402,28 +413,42 @@ async function sumPlainCkbCapacity(fundingSigner: ccc.Signer): Promise<bigint> {
   return total;
 }
 
-/** Capacity needed from inputs for a specific UDT subset (includes its change). */
+/**
+ * Capacity needed from inputs for a specific UDT subset.
+ * Includes xUDT change when the subset has token surplus, plus a plain CKB
+ * change cell CCC may create under the user lock after fee completion.
+ */
 function subsetFundingRequired(
   subset: UdtCandidate[],
   needed: bigint,
   intentionCapacity: bigint,
-  changeOccupied: bigint,
+  udtChangeOccupied: bigint,
+  ckbChangeOccupied: bigint,
 ): bigint {
-  const change =
-    sumUdtAmounts(subset) > needed ? changeOccupied : 0n;
-  return intentionCapacity + change + UDT_FUNDING_FEE_PAD;
+  const udtChange =
+    sumUdtAmounts(subset) > needed ? udtChangeOccupied : 0n;
+  return (
+    intentionCapacity + udtChange + ckbChangeOccupied + UDT_FUNDING_FEE_PAD
+  );
 }
 
 function subsetCanFund(
   subset: UdtCandidate[],
   needed: bigint,
   intentionCapacity: bigint,
-  changeOccupied: bigint,
+  udtChangeOccupied: bigint,
+  ckbChangeOccupied: bigint,
   plainCkb: bigint,
 ): boolean {
   return (
     sumUdtCapacities(subset) + plainCkb >=
-    subsetFundingRequired(subset, needed, intentionCapacity, changeOccupied)
+    subsetFundingRequired(
+      subset,
+      needed,
+      intentionCapacity,
+      udtChangeOccupied,
+      ckbChangeOccupied,
+    )
   );
 }
 
@@ -501,16 +526,22 @@ function pickPreferredUdtCell(
   });
 }
 
-/** Among fundable cells, prefer preferred keys, then higher capacity headroom. */
+/**
+ * Among fundable singles, prefer higher capacity headroom (order-independent),
+ * then CCC-selected keys, then less token surplus.
+ */
 function pickPreferredFundableUdtCell(
   cells: UdtCandidate[],
   preferredKeys: Set<string>,
 ): UdtCandidate {
-  const preferred = cells.filter((c) => preferredKeys.has(c.key));
-  const pool = preferred.length > 0 ? preferred : cells;
-  return pool.reduce((best, c) => {
+  return cells.reduce((best, c) => {
     if (c.capacity !== best.capacity) {
       return c.capacity > best.capacity ? c : best;
+    }
+    const cPref = preferredKeys.has(c.key);
+    const bestPref = preferredKeys.has(best.key);
+    if (cPref !== bestPref) {
+      return cPref ? c : best;
     }
     // Prefer less surplus when capacity ties (cheaper change / closer fit)
     if (c.amount !== best.amount) {
@@ -1828,7 +1859,7 @@ function dfsMinCountValidCover(
 }
 
 /**
- * Valid covering subset that can fund Intention capacity + its own change + fees
+ * Valid covering subset that can fund Intention capacity + change cells + fees
  * (with available plain CKB). Prefers fewest cells; does not pull in every
  * covering cell when a smaller fundable subset exists.
  */
@@ -1836,7 +1867,8 @@ function findCapacitySufficientUdtSubset(
   candidates: UdtCandidate[],
   needed: bigint,
   intentionCapacity: bigint,
-  changeOccupied: bigint,
+  udtChangeOccupied: bigint,
+  ckbChangeOccupied: bigint,
   plainCkb: bigint,
   preferredKeys: Set<string>,
 ): UdtCandidate[] | null {
@@ -1845,14 +1877,16 @@ function findCapacitySufficientUdtSubset(
       subset,
       needed,
       intentionCapacity,
-      changeOccupied,
+      udtChangeOccupied,
+      ckbChangeOccupied,
       plainCkb,
     );
 
-  // Proven impossible even with an exact (no-change) cover — avoid huge DFS.
+  // Proven impossible even with an exact (no xUDT-change) cover — avoid huge DFS.
   const totalCap = sumUdtCapacities(candidates);
-  const requiredNoChange = intentionCapacity + UDT_FUNDING_FEE_PAD;
-  if (totalCap + plainCkb < requiredNoChange) {
+  const requiredNoUdtChange =
+    intentionCapacity + ckbChangeOccupied + UDT_FUNDING_FEE_PAD;
+  if (totalCap + plainCkb < requiredNoUdtChange) {
     return null;
   }
 

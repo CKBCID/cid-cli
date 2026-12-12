@@ -25,6 +25,12 @@ describe("@ckb-cid/intention-ccc utils", () => {
       const hex = toCccHex("abcd");
       expect(hex).toBe("0xabcd");
     });
+
+    it("normalizes an uppercase 0X prefix for CCC hexFrom", () => {
+      const body = "42".repeat(32);
+      expect(toCccHex(`0X${body}`)).toBe(`0x${body}`);
+      expect(toCccHex(`0x${body}`)).toBe(`0x${body}`);
+    });
   });
 
   describe("script conversion", () => {

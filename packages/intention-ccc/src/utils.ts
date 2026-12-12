@@ -13,10 +13,12 @@ export const DEFAULT_TESTNET_CID_LOCK: CidLockConfig = {
 
 /**
  * Convert hex string to CCC Hex type.
- * Accepts a leading `0x` / `0X` or a bare hex payload.
+ * Accepts a leading `0x` / `0X` or a bare hex payload. Always emits lowercase
+ * `0x` — CCC 1.24 rejects an uppercase `0X` prefix.
  */
 export function toCccHex(hex: string): ccc.Hex {
-  return ccc.hexFrom(/^0x/i.test(hex) ? hex : `0x${hex}`);
+  const body = hex.replace(/^0x/i, "");
+  return ccc.hexFrom(`0x${body}`);
 }
 
 /**

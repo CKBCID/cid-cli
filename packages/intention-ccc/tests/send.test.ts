@@ -1436,6 +1436,134 @@ describe("estimateIntentionCost adaptive collection", () => {
     );
   });
 
+  it("accepts exact-amount xUDT surplus just above plain CKB change occupied", async () => {
+    // No plain CKB. Change occupied for lock args 0xaabb is 43 CKB. CCC completes
+    // when surplus is 43.5 CKB or 43 CKB + 1000 shannons; the selector must not
+    // reject those by stacking a fee pad on top of change occupied.
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const needed = 100n;
+    const intentionCapacity = 300_00000000n;
+    const ckbChangeOccupied = occupiedCapacity(lock, undefined, 0);
+    expect(ckbChangeOccupied).toBe(43_00000000n);
+
+    for (const [label, surplus] of [
+      ["43.5 CKB", 43_50000000n],
+      ["43 CKB + 1000 shannons", 43_00000000n + 1000n],
+    ] as const) {
+      const cell = ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + "b1".repeat(32)) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: {
+          capacity: intentionCapacity + surplus,
+          lock,
+          type: xUdtType,
+        },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(needed, 16)),
+      });
+      const { signer, client } = createFundingSigner({
+        cells: [cell],
+        findCellsYield: [cell],
+      });
+      const xUdt = { typeScript: xUdtType, amount: needed };
+      let builtTx: ccc.Transaction | undefined;
+      const sendSigner = {
+        ...signer,
+        client,
+        async sendTransaction(txLike: ccc.TransactionLike) {
+          builtTx = ccc.Transaction.from(txLike);
+          return "0x" + "aa".repeat(32);
+        },
+      } as unknown as ccc.Signer;
+
+      await expect(
+        estimateIntentionCost(
+          signer,
+          mockConfig,
+          processTypeHash,
+          payload,
+          intentionCapacity,
+          xUdt,
+          1000n,
+        ),
+        label,
+      ).resolves.toBeDefined();
+      await expect(
+        sendIntention(
+          sendSigner,
+          mockConfig,
+          processTypeHash,
+          payload,
+          intentionCapacity,
+          xUdt,
+          1000n,
+        ),
+        label,
+      ).resolves.toBeDefined();
+
+      const changeCaps = builtTx!.outputs
+        .filter(
+          (o) =>
+            !o.type &&
+            o.lock.codeHash === lock.codeHash &&
+            o.lock.args === lock.args,
+        )
+        .map((o) => ccc.numFrom(o.capacity));
+      expect(changeCaps.length, label).toBeGreaterThanOrEqual(1);
+      expect(changeCaps[0]!, label).toBeGreaterThanOrEqual(ckbChangeOccupied);
+    }
+  });
+
+  it("rejects exact-amount xUDT surplus far below plain CKB change occupied", async () => {
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const needed = 100n;
+    const intentionCapacity = 300_00000000n;
+    const cell = ccc.Cell.from({
+      outPoint: { txHash: ("0x" + "b2".repeat(32)) as `0x${string}`, index: 0 },
+      cellOutput: {
+        capacity: intentionCapacity + 2_00000000n,
+        lock,
+        type: xUdtType,
+      },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(needed, 16)),
+    });
+    const { signer } = createFundingSigner({
+      cells: [cell],
+      findCellsYield: [cell],
+    });
+    const xUdt = { typeScript: xUdtType, amount: needed };
+    await expect(
+      estimateIntentionCost(
+        signer,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      ),
+    ).rejects.toThrow(/Unable to select xUDT inputs|Insufficient CKB/);
+  });
+
   it("prefers a same-count higher-capacity xUDT cell when CCC picks a low-cap peer first", async () => {
     // Two exact-amount singles, no plain CKB. CCC's order-dependent first pick
     // of the +2 CKB cell fails fee/change completion; the +100 CKB peer alone

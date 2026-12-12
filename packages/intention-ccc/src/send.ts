@@ -246,9 +246,6 @@ function isUdtAggregateValid(cells: UdtCandidate[], needed: bigint): boolean {
   return sum >= needed && sum <= XUDT_AMOUNT_MAX;
 }
 
-/** Conservative fee headroom when judging whether a UDT subset can fund the tx. */
-const UDT_FUNDING_FEE_PAD = 100_000_000n; // 1 CKB
-
 /**
  * After `completeInputsByUdt`, refine live same-type xUDT inputs so that:
  * - the aggregate input sum (and change) stays within u128
@@ -415,8 +412,13 @@ async function sumPlainCkbCapacity(fundingSigner: ccc.Signer): Promise<bigint> {
 
 /**
  * Capacity needed from inputs for a specific UDT subset.
- * Includes xUDT change when the subset has token surplus, plus a plain CKB
- * change cell CCC may create under the user lock after fee completion.
+ *
+ * CCC pays the fee from residual capacity above change occupied size. Do not
+ * stack an extra fee pad on top of change occupied — that rejects wallets
+ * whose surplus is only slightly above the change cell minimum (e.g. 43.5 CKB
+ * when plain CKB change occupied is 43 CKB). For exact-amount covers, require
+ * plain CKB change occupied; for token surplus, leftover capacity sits in the
+ * xUDT change cell so only that occupied floor applies.
  */
 function subsetFundingRequired(
   subset: UdtCandidate[],
@@ -425,11 +427,9 @@ function subsetFundingRequired(
   udtChangeOccupied: bigint,
   ckbChangeOccupied: bigint,
 ): bigint {
-  const udtChange =
-    sumUdtAmounts(subset) > needed ? udtChangeOccupied : 0n;
-  return (
-    intentionCapacity + udtChange + ckbChangeOccupied + UDT_FUNDING_FEE_PAD
-  );
+  const changeFloor =
+    sumUdtAmounts(subset) > needed ? udtChangeOccupied : ckbChangeOccupied;
+  return intentionCapacity + changeFloor;
 }
 
 function subsetCanFund(
@@ -1884,8 +1884,7 @@ function findCapacitySufficientUdtSubset(
 
   // Proven impossible even with an exact (no xUDT-change) cover — avoid huge DFS.
   const totalCap = sumUdtCapacities(candidates);
-  const requiredNoUdtChange =
-    intentionCapacity + ckbChangeOccupied + UDT_FUNDING_FEE_PAD;
+  const requiredNoUdtChange = intentionCapacity + ckbChangeOccupied;
   if (totalCap + plainCkb < requiredNoUdtChange) {
     return null;
   }

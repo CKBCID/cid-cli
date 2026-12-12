@@ -13,9 +13,12 @@ export const DEFAULT_TESTNET_CID_LOCK: CidLockConfig = {
 
 /**
  * Convert hex string to CCC Hex type.
+ * Accepts a leading `0x` / `0X` or a bare hex payload. Always emits lowercase
+ * `0x` — CCC 1.24 rejects an uppercase `0X` prefix.
  */
 export function toCccHex(hex: string): ccc.Hex {
-  return ccc.hexFrom(hex.startsWith("0x") ? hex : `0x${hex}`);
+  const body = hex.replace(/^0x/i, "");
+  return ccc.hexFrom(`0x${body}`);
 }
 
 /**
@@ -47,6 +50,25 @@ export function toCkbScript(script: ccc.ScriptLike): {
 }
 
 /**
+ * Embedded User Lock hash_type bytes accepted when decoding CID args.
+ * Molecule decode may leave an arbitrary byte; only these map to CKB script
+ * hash types. Byte 4 (`data2`) is valid on read; sendIntention still rejects it.
+ */
+export const VALID_EMBEDDED_USER_LOCK_HASH_TYPES = new Set([0, 1, 2, 4]);
+
+/**
+ * Throw if `hashType` is not a known embedded User Lock hash-type byte.
+ * Used so getIntention / discovery / reclaim agree on malformed CID args.
+ */
+export function assertValidEmbeddedUserLockHashType(hashType: number): void {
+  if (!VALID_EMBEDDED_USER_LOCK_HASH_TYPES.has(hashType)) {
+    throw new Error(
+      `Invalid embedded User Lock hash_type byte: ${hashType} (expected 0/1/2/4 for data/type/data1/data2)`,
+    );
+  }
+}
+
+/**
  * Convert intention package CkbScript to CCC Script.
  */
 export function fromCkbScript(script: {
@@ -57,7 +79,9 @@ export function fromCkbScript(script: {
   const codeHash =
     typeof script.codeHash === "string" ? script.codeHash : ccc.hexFrom(script.codeHash);
   const args = typeof script.args === "string" ? script.args : ccc.hexFrom(script.args);
-  
+
+  assertValidEmbeddedUserLockHashType(script.hashType);
+
   let hashType: "data" | "type" | "data1" | "data2";
   if (script.hashType === 0) {
     hashType = "data";
@@ -65,12 +89,11 @@ export function fromCkbScript(script: {
     hashType = "type";
   } else if (script.hashType === 2) {
     hashType = "data1";
-  } else if (script.hashType === 4) {
-    hashType = "data2";
   } else {
-    throw new Error(`Unknown hashType: ${script.hashType}`);
+    // 4 — validated above
+    hashType = "data2";
   }
-  
+
   return ccc.Script.from({
     codeHash,
     hashType,
@@ -119,6 +142,27 @@ export function isStandardXUdt(typeScript: ccc.ScriptLike): boolean {
 }
 
 /**
+ * Minimum nonzero xUDT amount accepted when creating or encoding Intention amounts.
+ */
+export const XUDT_AMOUNT_MIN = 1n;
+
+/**
+ * Maximum xUDT amount (unsigned 128-bit).
+ */
+export const XUDT_AMOUNT_MAX = (1n << 128n) - 1n;
+
+/**
+ * Assert an xUDT amount is in the unsigned 128-bit nonzero range [1, 2^128 - 1].
+ */
+export function assertXUdtAmount(amount: bigint): void {
+  if (amount < XUDT_AMOUNT_MIN || amount > XUDT_AMOUNT_MAX) {
+    throw new Error(
+      `xUDT amount out of range: must satisfy ${XUDT_AMOUNT_MIN} <= amount <= 2^128-1, got ${amount}`,
+    );
+  }
+}
+
+/**
  * Decode xUDT amount from cell data (16-byte little-endian u128).
  */
 export function decodeXUdtAmount(data: Uint8Array): bigint {
@@ -133,9 +177,16 @@ export function decodeXUdtAmount(data: Uint8Array): bigint {
 }
 
 /**
- * Encode xUDT amount to 16-byte little-endian u128.
+ * Encode an unsigned 128-bit amount (including 0) to 16-byte little-endian u128.
+ * Rejects negatives and values that would wrap past 2^128 - 1.
+ * For creating new Intentions prefer {@link encodeXUdtAmount} (nonzero).
  */
-export function encodeXUdtAmount(amount: bigint): Uint8Array {
+export function encodeXUdtAmountRaw(amount: bigint): Uint8Array {
+  if (amount < 0n || amount > XUDT_AMOUNT_MAX) {
+    throw new Error(
+      `xUDT amount out of range: must satisfy 0 <= amount <= 2^128-1, got ${amount}`,
+    );
+  }
   const data = new Uint8Array(16);
   let remaining = amount;
   for (let i = 0; i < 16; i++) {
@@ -143,6 +194,15 @@ export function encodeXUdtAmount(amount: bigint): Uint8Array {
     remaining >>= 8n;
   }
   return data;
+}
+
+/**
+ * Encode xUDT amount to 16-byte little-endian u128 for creating Intentions.
+ * Requires `1 <= amount <= 2^128 - 1` (rejects 0, negatives, and values that would wrap).
+ */
+export function encodeXUdtAmount(amount: bigint): Uint8Array {
+  assertXUdtAmount(amount);
+  return encodeXUdtAmountRaw(amount);
 }
 
 /**

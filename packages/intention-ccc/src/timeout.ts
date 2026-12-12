@@ -1,21 +1,42 @@
 import { ccc } from "@ckb-ccc/core";
+import { getCommittedCreatingConfirmation } from "./creatingTx.js";
+import { decodeIntentionCell, isCidIntentionLock } from "./query.js";
 import type {
   CidConfig,
   IntentionCell,
   TimeoutReclaimResult,
 } from "./types.js";
-import { TIMEOUT_BLOCKS, fromCkbScript, isStandardXUdt, encodeXUdtAmount } from "./utils.js";
+import {
+  requireAllInputsLive,
+  signerSkippingSpentCells,
+} from "./liveSigner.js";
+import {
+  TIMEOUT_BLOCKS,
+  fromCkbScript,
+  isStandardXUdt,
+  encodeXUdtAmountRaw,
+} from "./utils.js";
 
 /**
  * Options for timeout reclaim transaction.
  */
 export interface TimeoutReclaimOptions {
-  /** Optional fee rate in shannons per KB (default: network minimum) */
+  /** Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`) */
   feeRate?: bigint;
   /** Optional additional cell deps (e.g. for non-secp user locks).
    * If the user lock is not Secp256k1Blake160, provide its script dep here. */
   extraCellDeps?: ccc.CellDepLike[];
 }
+
+/** Fixed-size placeholder outpoint / header hash (always 32 bytes). */
+const PLACEHOLDER_TX_HASH = ccc.hexFrom("0x" + "00".repeat(32));
+
+const NO_USER_LOCK_CAPACITY_CELL_ERROR =
+  "Timeout reclaim requires a live capacity cell locked by the Intention's User Lock " +
+    "(the exact embedded lock, not only AnyoneCanPay). None was found.";
+
+const INTENTION_NOT_LIVE_ERROR =
+  "Intention is no longer live (outpoint not found as a live cell)";
 
 /**
  * Build and send a timeout reclaim (timeout_burn) transaction.
@@ -57,17 +78,23 @@ export async function reclaimTimeout(
   const { feeRate, extraCellDeps } = options ?? {};
   const client = signer.client;
 
-  // 1. Verify timeout has been reached
+  // 1. Verify timeout has been reached using the same creating-tx resolution as
+  // getIntention (raw re-check). Pack height comes from the current confirmation.
   if (!intentionCell.outPoint.txHash) {
     throw new Error("Intention cell has no outPoint");
   }
 
-  const txWithStatus = await client.getTransaction(intentionCell.outPoint.txHash);
-  if (!txWithStatus || !txWithStatus.blockNumber) {
-    throw new Error("Intention transaction not confirmed");
+  const confirmation = await getCommittedCreatingConfirmation(
+    client,
+    intentionCell.outPoint.txHash,
+  );
+  if (confirmation === null) {
+    throw new Error(
+      "Intention creating transaction is not committed (missing, rejected, unknown, or unconfirmed after reorg)",
+    );
   }
+  const { packHeight, packBlockHash } = confirmation;
 
-  const packHeight = txWithStatus.blockNumber;
   const tipHeader = await client.getTipHeader();
   const judgeHeight = tipHeader.number;
 
@@ -77,42 +104,46 @@ export async function reclaimTimeout(
     );
   }
 
-  // 2. Verify signer controls the User Lock
-  const signerLock = await signer.getRecommendedAddressObj();
-  const userLock = fromCkbScript(intentionCell.userLock);
-  if (signerLock.script.hash() !== userLock.hash()) {
-    throw new Error("Signer does not control the User Lock in this Intention");
-  }
-
-  // 3-6. Build timeout reclaim transaction (shared skeleton with estimateTimeoutReclaimFee)
-  const tx = await buildTimeoutReclaimSkeleton(
+  // 2. Resolve the live Intention (capacity/assets/UL) and verify signer control.
+  // A stale/caller-constructed summary is not proof of ownership or refund shape.
+  const liveIntention = await requireLiveIntentionCell(
     client,
     config,
     intentionCell,
+  );
+  const userLock = await requireSignerControlsUserLock(signer, liveIntention);
+
+  // 3-6. Build timeout reclaim transaction from the live cell
+  const tx = await buildTimeoutReclaimSkeleton(
+    client,
+    config,
+    liveIntention,
     extraCellDeps,
   );
 
-  // Add header deps for timeout verification
-  // Pack header: block that confirmed the Intention (load_header(0, Source::GroupInput))
-  const packHeaderDep = await client.getHeaderByNumber(packHeight);
-  if (!packHeaderDep) {
-    throw new Error(`Pack header not found for block ${packHeight}`);
+  // Pack header: block that currently confirms the Intention
+  // Prefer raw tx_status.block_hash — CCC caches headers by height, so a
+  // height-keyed lookup can return an orphaned pre-reorg header at the same
+  // number. Fall back to getHeaderByNumberNoCache when the hash is unknown.
+  if (packBlockHash) {
+    tx.headerDeps.push(packBlockHash);
+  } else {
+    const packHeaderDep = await client.getHeaderByNumberNoCache(packHeight);
+    if (!packHeaderDep) {
+      throw new Error(`Pack header not found for block ${packHeight}`);
+    }
+    tx.headerDeps.push(packHeaderDep.hash);
   }
-  tx.headerDeps.push(packHeaderDep.hash);
 
-  // Judge header: newest header (max of header deps)
-  const judgeHeaderDep = await client.getHeaderByNumber(judgeHeight);
-  if (!judgeHeaderDep) {
-    throw new Error(`Judge header not found for block ${judgeHeight}`);
+  // Judge header: use the tip we already fetched (avoid height-keyed cache)
+  if (!tipHeader.hash) {
+    throw new Error(`Judge header hash missing for tip block ${judgeHeight}`);
   }
-  tx.headerDeps.push(judgeHeaderDep.hash);
+  tx.headerDeps.push(tipHeader.hash);
 
-  // 7. Add fee inputs from signer (User Lock)
-  // The refund output has exact capacity, so fee must come from additional inputs
-  await tx.completeInputsByCapacity(signer);
-  await tx.completeFeeBy(signer, feeRate);
+  await completeTimeoutReclaimFee(tx, signer, userLock, feeRate);
 
-  // 8. Sign and send
+  // Sign and send
   const txHash = await signer.sendTransaction(tx);
 
   return {
@@ -120,48 +151,269 @@ export async function reclaimTimeout(
   };
 }
 
-/** Length of a secp256k1_blake160 signature placed in the lock witness. */
-const SECP256K1_SIGNATURE_LENGTH = 65;
+async function requireSignerControlsUserLock(
+  signer: ccc.Signer,
+  intentionCell: IntentionCell,
+): Promise<ccc.Script> {
+  const signerLock = await signer.getRecommendedAddressObj();
+  const userLock = fromCkbScript(intentionCell.userLock);
+  if (signerLock.script.hash() !== userLock.hash()) {
+    throw new Error("Signer does not control the User Lock in this Intention");
+  }
+  return userLock;
+}
 
-/** Fixed-size placeholder outpoint tx hash (outpoints are always 36 bytes). */
-const PLACEHOLDER_TX_HASH = ccc.hexFrom("0x" + "00".repeat(32));
+/**
+ * True if any transaction input is locked by `lock` (by script hash).
+ */
+async function transactionHasLockInput(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+  lock: ccc.Script,
+): Promise<boolean> {
+  const lockHash = lock.hash();
+  for (const input of tx.inputs) {
+    const cell = await input.getCell(client);
+    if (cell.cellOutput.lock.hash() === lockHash) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a cell matches CCC capacity collection: no type script and empty
+ * output data. Reclaim refunds Intention capacity/data, so spending a User Lock
+ * cell that holds application data would destroy that data.
+ */
+function isPureCapacityCell(cell: ccc.Cell): boolean {
+  if (cell.cellOutput.type) {
+    return false;
+  }
+  return ccc.bytesFrom(cell.outputData ?? "0x").length === 0;
+}
+
+/**
+ * Confirm a pure-capacity User Lock candidate is still unspent via getCellLive.
+ * CCC `findCellsByLock` yields the client cache first, so a spent fee cell can
+ * otherwise be selected forever. RPC errors propagate.
+ */
+async function selectLivePureCapacityCell(
+  client: ccc.Client,
+  cell: ccc.Cell,
+): Promise<ccc.Cell | null> {
+  if (!isPureCapacityCell(cell)) {
+    return null;
+  }
+  const live = await client.getCellLive(cell.outPoint, true);
+  if (!live) {
+    return null;
+  }
+  const candidate = live.cellOutput?.lock ? live : cell;
+  if (!isPureCapacityCell(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+/**
+ * Ensure the transaction includes a live pure-capacity input locked by the
+ * exact embedded User Lock (not merely an AnyoneCanPay lock tied to the same
+ * key, and not a typed or data-bearing cell — those would leave an unbalanced
+ * type script or lose application data, because fee completion only collects
+ * empty-data capacity cells).
+ *
+ * If a matching User Lock input is already present but spent, it is removed
+ * before a live replacement is added so the reclaim never keeps a spent input.
+ */
+async function ensureEmbeddedUserLockInput(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+  userLock: ccc.Script,
+): Promise<void> {
+  const lockHash = userLock.hash();
+
+  // Drop spent User Lock inputs (latent: a prior matching input can be stale).
+  // Typed / data-bearing live User Lock inputs are left in place; we still look
+  // for a pure-capacity live cell below when none of the remaining matches qualify.
+  for (let i = tx.inputs.length - 1; i >= 0; i--) {
+    const input = tx.inputs[i]!;
+    const cell = await input.getCell(client);
+    if (cell.cellOutput.lock.hash() !== lockHash) {
+      continue;
+    }
+    const live = await client.getCellLive(input.previousOutput, true);
+    if (!live) {
+      // Remove only the input. Do not splice witnesses by input index: a lock
+      // group's witness sits at the first input of that lock, not one-per-input.
+      // prepareTransaction rebuilds lock witnesses later.
+      tx.inputs.splice(i, 1);
+    }
+  }
+
+  if (await transactionHasLockInput(tx, client, userLock)) {
+    for (const input of tx.inputs) {
+      const cell = await input.getCell(client);
+      if (cell.cellOutput.lock.hash() !== lockHash) {
+        continue;
+      }
+      if (await selectLivePureCapacityCell(client, cell)) {
+        return;
+      }
+    }
+    // Only typed/data User Lock inputs remain — keep looking for pure capacity
+  }
+
+  // Only live pure-capacity cells: reclaim fee path does not balance type scripts
+  // or preserve data, and must not select spent CCC-cache entries.
+  for await (const cell of client.findCellsByLock(userLock, null, true)) {
+    if (tx.inputs.some((input) => input.previousOutput.eq(cell.outPoint))) {
+      continue;
+    }
+    const live = await selectLivePureCapacityCell(client, cell);
+    if (!live) {
+      continue;
+    }
+    tx.addInput(live);
+    return;
+  }
+
+  throw new Error(NO_USER_LOCK_CAPACITY_CELL_ERROR);
+}
+
+/**
+ * Collect fee inputs / change the same way `reclaimTimeout` does after the
+ * skeleton and header deps are in place.
+ */
+async function completeTimeoutReclaimFee(
+  tx: ccc.Transaction,
+  signer: ccc.Signer,
+  userLock: ccc.Script,
+  feeRate?: bigint,
+): Promise<void> {
+  const client = signer.client;
+
+  // Ensure at least one fee input is locked by the exact embedded User Lock.
+  // CCC's secp256k1 signer can also collect AnyoneCanPay cells for the same key;
+  // timeout_burn requires the User Lock itself to appear in inputs.
+  await ensureEmbeddedUserLockInput(tx, client, userLock);
+
+  // Fee completion must not add spent cached cells (User Lock or AnyoneCanPay).
+  const feeSigner = signerSkippingSpentCells(signer);
+  await tx.completeInputsByCapacity(feeSigner);
+  await tx.completeFeeBy(feeSigner, feeRate);
+
+  await requireAllInputsLive(tx, client, "Timeout reclaim");
+
+  // Re-check after coin selection (ACP-only selection must not strip the User Lock)
+  if (!(await transactionHasLockInput(tx, client, userLock))) {
+    throw new Error(
+      "Timeout reclaim transaction has no input locked by the Intention's User Lock. " +
+        "CCC may have selected only AnyoneCanPay (or other) cells for fees. " +
+        "Ensure the signer has a live capacity cell at the exact embedded User Lock.",
+    );
+  }
+}
+
+/**
+ * Confirm the Intention outpoint is still an unspent CID Intention for this
+ * deployment, and re-decode it so refund capacity/assets come from chain —
+ * not a stale caller-constructed summary. RPC errors from getCellLive propagate.
+ */
+async function requireLiveIntentionCell(
+  client: ccc.Client,
+  config: CidConfig,
+  intentionCell: IntentionCell,
+): Promise<IntentionCell> {
+  const live = await client.getCellLive(
+    {
+      txHash: intentionCell.outPoint.txHash,
+      index: intentionCell.outPoint.index,
+    },
+    true,
+  );
+  if (!live) {
+    throw new Error(INTENTION_NOT_LIVE_ERROR);
+  }
+  if (!isCidIntentionLock(live.cellOutput.lock, config)) {
+    throw new Error(
+      "Outpoint is not a live Intention for the configured CID lock",
+    );
+  }
+  if (live.outPoint) {
+    // CCC normalizes OutPoint hashes to lowercase; IntentionCell.outPoint.txHash
+    // is a plain string and may be uppercase from callers.
+    const requested = ccc.OutPoint.from({
+      txHash: intentionCell.outPoint.txHash,
+      index: intentionCell.outPoint.index,
+    });
+    if (!live.outPoint.eq(requested)) {
+      throw new Error(
+        "Live Intention outpoint does not match the requested outpoint",
+      );
+    }
+  }
+  return decodeIntentionCell(client, live, "live");
+}
 
 /**
  * Build the timeout reclaim transaction skeleton exactly as `reclaimTimeout`
  * builds it before completing fee inputs: Intention input, exact refund output
  * to the User Lock (with xUDT type/data when present), CID code cell dep,
  * xUDT dep (standard xUDT), the secp256k1 dep, and extra cell deps. Header deps
- * are added by the callers (real headers in `reclaimTimeout`).
+ * are added by the callers (real headers in `reclaimTimeout`, placeholders in
+ * `estimateTimeoutReclaimFee`).
  */
+/**
+ * Exact refund cell data for timeout reclaim.
+ * Prefer the original on-chain bytes so amount 0 (accepted by decode/getIntention)
+ * round-trips without the create-time nonzero check on encodeXUdtAmount.
+ */
+function refundOutputData(intentionCell: IntentionCell): ccc.Hex {
+  if (!intentionCell.xUdt) {
+    return "0x";
+  }
+  const onChain = intentionCell.cell?.outputData;
+  if (onChain && ccc.bytesFrom(onChain).length >= 16) {
+    return onChain;
+  }
+  // Fallback when the decoded cell object lacks data (e.g. partial fixtures)
+  return ccc.hexFrom(encodeXUdtAmountRaw(intentionCell.xUdt.amount));
+}
+
 async function buildTimeoutReclaimSkeleton(
   client: ccc.Client,
   config: CidConfig,
   intentionCell: IntentionCell,
   extraCellDeps?: ccc.CellDepLike[],
 ): Promise<ccc.Transaction> {
-  const userLock = fromCkbScript(intentionCell.userLock);
+  // Re-resolve from chain even when the caller already passed a live summary —
+  // estimate/reclaim must not trust a stale capacity or asset payload.
+  const liveIntention = await requireLiveIntentionCell(
+    client,
+    config,
+    intentionCell,
+  );
+
+  const userLock = fromCkbScript(liveIntention.userLock);
 
   const tx = ccc.Transaction.from({
     inputs: [
       {
         previousOutput: {
-          txHash: intentionCell.outPoint.txHash,
-          index: intentionCell.outPoint.index,
+          txHash: liveIntention.outPoint.txHash,
+          index: liveIntention.outPoint.index,
         },
       },
     ],
     outputs: [
       {
         lock: userLock,
-        type: intentionCell.xUdt ? intentionCell.xUdt.typeScript : undefined,
-        capacity: intentionCell.capacity, // Exact refund
+        type: liveIntention.xUdt ? liveIntention.xUdt.typeScript : undefined,
+        capacity: liveIntention.capacity, // Exact refund from live cell
       },
     ],
-    outputsData: [
-      intentionCell.xUdt
-        ? ccc.hexFrom(encodeXUdtAmount(intentionCell.xUdt.amount))
-        : "0x",
-    ],
+    outputsData: [refundOutputData(liveIntention)],
   });
 
   // CID code cell dep
@@ -176,7 +428,7 @@ async function buildTimeoutReclaimSkeleton(
   );
 
   // xUDT dep if present
-  if (intentionCell.xUdt && isStandardXUdt(intentionCell.xUdt.typeScript)) {
+  if (liveIntention.xUdt && isStandardXUdt(liveIntention.xUdt.typeScript)) {
     await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
   }
 
@@ -193,66 +445,50 @@ async function buildTimeoutReclaimSkeleton(
 
 /**
  * Estimate the fee needed for a timeout reclaim transaction.
- * Does not send a transaction; useful for balance checks.
+ * Does not sign or send a transaction; useful for balance checks.
  *
- * The size is computed from the reclaim transaction shape that `reclaimTimeout`
- * builds, using the actual Intention cell: the User Lock
- * (including its args size) on the refund output, and the xUDT type script and
- * 16-byte amount data when present. On top of that skeleton it assumes the
- * typical completion by CCC: one fee input locked by the User Lock, one change
- * output locked by the User Lock, and a secp256k1-sized (65-byte) lock witness
- * for the User Lock input group.
- * More fee inputs, larger custom lock witnesses, or `extraCellDeps` make the real fee slightly higher.
+ * Runs the same fee-input collection as `reclaimTimeout` (`ensureEmbeddedUserLockInput`,
+ * `completeInputsByCapacity`, `completeFeeBy` / `prepareTransaction`), so the quote
+ * reflects the inputs and witnesses the reclaim would actually use — including
+ * fragmented wallets and the Secp256k1Blake160 cell dep. Does not require the
+ * timeout window to have elapsed (header deps use fixed-size placeholders).
+ * `extraCellDeps` are included the same way as in `reclaimTimeout`.
  *
- * @param client - CCC Client instance (used to resolve known script cell deps
- *   and, when `feeRate` is omitted, the network fee rate)
+ * @param signer - CCC Signer that controls the Intention's User Lock
  * @param config - CID lock configuration (same as passed to `reclaimTimeout`)
  * @param intentionCell - The Intention cell to reclaim
- * @param feeRate - Optional fee rate in shannons per KB (default: network fee rate)
+ * @param feeRate - Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`)
  * @param extraCellDeps - Optional extra cell deps, same as `reclaimTimeout` options
  * @returns Estimated fee in shannons
  */
 export async function estimateTimeoutReclaimFee(
-  client: ccc.Client,
+  signer: ccc.Signer,
   config: CidConfig,
   intentionCell: IntentionCell,
   feeRate?: bigint,
   extraCellDeps?: ccc.CellDepLike[],
 ): Promise<bigint> {
-  const tx = await buildTimeoutReclaimSkeleton(
+  const client = signer.client;
+  const liveIntention = await requireLiveIntentionCell(
     client,
     config,
     intentionCell,
+  );
+  const userLock = await requireSignerControlsUserLock(signer, liveIntention);
+
+  const tx = await buildTimeoutReclaimSkeleton(
+    client,
+    config,
+    liveIntention,
     extraCellDeps,
   );
 
-  // Header deps: pack + judge (header hashes are fixed-size)
+  // Header deps are fixed-size; placeholders match real pack+judge hash length
   tx.headerDeps.push(PLACEHOLDER_TX_HASH, PLACEHOLDER_TX_HASH);
-  const userLock = fromCkbScript(intentionCell.userLock);
 
-  // Assumed fee input locked by the User Lock
-  tx.inputs.push(
-    ccc.CellInput.from({
-      previousOutput: { txHash: PLACEHOLDER_TX_HASH, index: 1 },
-    }),
-  );
-  // Assumed change output locked by the User Lock
-  tx.addOutput({ lock: userLock, capacity: userLock.occupiedSize });
+  await completeTimeoutReclaimFee(tx, signer, userLock, feeRate);
 
-  // Witnesses: at least one per input. The Intention input (CID lock) needs no
-  // signature witness; the User Lock input group carries a secp256k1 witness.
-  while (tx.witnesses.length < tx.inputs.length) {
-    tx.witnesses.push("0x");
-  }
-  tx.setWitnessArgs(
-    1,
-    ccc.WitnessArgs.from({
-      lock: ccc.hexFrom(new Uint8Array(SECP256K1_SIGNATURE_LENGTH)),
-    }),
-  );
-
-  const rate = feeRate ?? (await client.getFeeRate());
-  return tx.estimateFee(rate);
+  return tx.getFee(client);
 }
 
 /**

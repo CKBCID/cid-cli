@@ -5,13 +5,13 @@ CCC-based SDK for CID (Common Intention Dispatch) Intention sending and receivin
 ## Features
 
 - ✅ **Send Intentions**: Build, sign, and broadcast CKB and xUDT Intention cells
-- ✅ **Query Intentions**: Find and decode live Intention cells by Process or User Lock
+- ✅ **Query Intentions**: Find and decode Intention cells by Process or User Lock (status: live or pending)
 - ✅ **Timeout Reclaim**: Build and send timeout_burn transactions to recover expired Intentions
 - ✅ **Browser + Node**: Works in both environments
 - ✅ **TypeScript**: Full type definitions included
 - ✅ **Independent**: No CLI dependencies, importable by any project
 
-**Requirements**: Query functions (`findIntentionsByProcess`, `findIntentionsByUser`, `getIntention`) and settlement status detection require a CKB RPC node with indexer support (e.g., CKB-Indexer or Mercury). The settlement classification uses `client.findTransactions` to detect spending transactions. Indexer/RPC failures will throw errors (callers should handle network errors); indexer lag (empty result from successful lookup) returns `"unknown"` status.
+**Requirements**: Query functions (`findIntentionsByProcess`, `findIntentionsByUser`, `getIntention`) and settlement status detection require a CKB RPC node with indexer support (e.g., CKB-Indexer or Mercury). The settlement classification uses `client.findTransactions` to detect spending transactions. Indexer/RPC failures will throw errors (callers should handle network errors); indexer lag (empty result from successful lookup) returns IntentionStatus `"unknown"`. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) resolves each cell's creating-tx status the same way as `getIntention` for collectable cells (`"live"` or `"pending"`), so Intentions still in the mempool / CCC client send cache are not mislabeled as live. Creating transactions whose CCC status is `"rejected"`, `"unknown"`, or any other non-collectable value are skipped (consistent with `getIntention` → `null`), including when a cached `"sent"` / `"pending"` / `"proposed"` response would hide a later null-body reject/`unknown` from the node. Candidates that would be `"live"` are confirmed with `getCellLive` so a spent output still sitting in the CCC client cache is not returned.
 
 ## Installation
 
@@ -47,22 +47,27 @@ For mainnet or custom deployments, provide your own `cidLock` configuration with
 
 ## Intention Status Semantics
 
-The `getIntention` function returns an `IntentionCell` with a `status` field that indicates the Intention's lifecycle state:
+The `getIntention` function returns an `IntentionCell` with a `status` field that indicates the Intention's lifecycle state. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) uses the same creating-tx collectable / non-collectable rules as `getIntention` for cells it yields, and therefore returns IntentionStatus `"live"` or `"pending"` (not IntentionStatus `"spent"` / `"unknown"`, which require a per-outpoint live-cell miss). Creating transactions with CCC status `"rejected"`, `"unknown"`, or any other non-collectable value are omitted from discovery — the same cases where `getIntention` returns `null`. (CCC's creating-tx status `"unknown"` is not IntentionStatus `"unknown"`.) When CCC's cached `"sent"`, `"pending"`, `"proposed"`, or `"committed"` record would hide a node `rejected` / `unknown` reply that has a null transaction body (including after a reorg drops a committed tx), discovery/`getIntention` re-check via the public `ClientJsonRpc.requestor.request("get_transaction", …)` path.
+
+**Lookup order differs for point lookup vs discovery** (so the same outpoint can briefly disagree while a creating tx is still pending but already live on the node):
+
+- **`getIntention` (point lookup):** calls `getCellLive` first. If the cell is live, returns IntentionStatus `"live"` without consulting creating-tx status. Only on a live miss does it resolve creating-tx status (raw re-check) and classify pending / spent / unknown / null.
+- **Discovery (`findIntentionsByProcess` / `findIntentionsByUser`):** resolves creating-tx status first for each `findCells` candidate. `"sent"` / `"pending"` / `"proposed"` → IntentionStatus `"pending"` (no `getCellLive`). Candidates that would be `"live"` are then confirmed with `getCellLive` so spent CCC-cache entries are skipped. Non-collectable creating-tx statuses are omitted.
 
 | Status | Meaning | Conditions |
 |--------|---------|------------|
-| **`"live"`** | Intention is live and unspent | `getCellLive` returns the cell |
-| **`"pending"`** | Transaction is in mempool or not yet committed | Transaction status is `"sent"`, `"pending"`, or `"proposed"` |
-| **`"spent"`** | Intention has been spent (settled or reclaimed) | Transaction is committed, cell not live, **and** spending transaction found via indexer |
-| **`"unknown"`** | Spend status is uncertain | Transaction is committed, cell not live, **but** no spending transaction found (successful lookup with empty result = indexer lag) |
-| **`null`** | Intention not found | Transaction doesn't exist, invalid output index, or transaction rejected |
-| **throws Error** | Lookup or decode failure | Indexer/RPC network error, or cell has CID lock but malformed args (not a valid CID Intention) |
+| **`"live"`** | Intention is live and unspent | **Point lookup:** `getCellLive` returns the output (checked first; creating-tx status not consulted). **Discovery:** creating-tx status resolves to collectable committed / unresolved, **and** `getCellLive` confirms the outpoint (skips spent CCC-cache yields). |
+| **`"pending"`** | Transaction is in mempool or not yet committed | Creating-tx CCC status is `"sent"`, `"pending"`, or `"proposed"` after the raw re-check (including CCC client send-cache cells). **Point lookup:** only after a `getCellLive` miss. **Discovery:** classified from creating-tx status without requiring `getCellLive`. |
+| **`"spent"`** | Intention has been spent (settled or reclaimed) | Creating tx is CCC-`committed` after the raw re-check, cell not live, **and** a spending transaction is found via indexer that is still `"committed"` after the same raw re-check (`getIntention` only) |
+| **`"unknown"`** | Spend status is uncertain (IntentionStatus) | Creating tx is CCC-`committed` after the raw re-check, cell not live, **but** no *committed* spending transaction is found (empty indexer result, or spender only cached / raw `unknown`/`rejected` after reorg) (`getIntention` only). Not the same as CCC creating-tx status `"unknown"`. |
+| **`null`** | Intention not found | Transaction doesn't exist, invalid output index (non-integer / u32 overflow), creating-tx CCC/raw status is `"rejected"` / `"unknown"` / other non-collectable (including a cached `"committed"` that the node now reports as `"unknown"` after a reorg), or the output is not locked by the configured CID lock |
+| **throws Error** | Lookup or decode failure | Indexer/RPC network error, or cell has the CID lock but malformed args (not a valid CID Intention), including an embedded User Lock hash-type byte outside `0`/`1`/`2`/`4` |
 
 **Key distinctions**:
 - **`"pending"` vs `"unknown"`**: `"pending"` means the creating transaction is still in mempool (not yet committed). `"unknown"` means the transaction is committed but we cannot determine if the cell is spent due to **indexer lag** (successful lookup found no spending tx).
 - **`"unknown"` vs Error**: `"unknown"` is returned when the indexer lookup **succeeds** but finds no spending transaction (lag). If the indexer/RPC lookup **fails** (network error), the function **throws** an error that propagates to the caller.
-- **`"spent"` requires proof**: An Intention is only marked `"spent"` when the spending transaction is **actually found** via the indexer. This prevents falsely marking live cells as spent due to indexer lag.
-- **`null` vs Error**: `null` is returned only when the transaction genuinely doesn't exist, the output index is invalid, or the transaction was rejected. If the cell exists but has malformed CID lock args, the function **throws** an error (not a valid CID Intention).
+- **`"spent"` requires proof**: An Intention is only marked `"spent"` when a spending transaction is **found via the indexer and still `"committed"` after the raw re-check**. This prevents falsely marking live cells as spent due to indexer lag or a reorg that drops the spender.
+- **`null` vs Error**: `null` is returned when the transaction genuinely doesn't exist, the output index is invalid, the transaction was rejected, or the output is **not** locked by the configured CID lock (e.g. a normal secp wallet cell). If the cell **is** locked by the CID lock but has malformed args, the function **throws** an error.
 
 **Settlement hop classification** (when `status === "spent"`):
 - `"digest_ok"`: Process pair found (normal settlement)
@@ -84,11 +89,15 @@ const client = clientOwner.value;
 const signer = new ccc.SignerCkbPrivateKey(client, "0x..."); // or other signer
 // Call `await clientOwner.dispose()` when done
 
+// processTypeHash is the script hash of the Process state cell's TYPE_ID
+// type script (not the raw 32-byte TYPE_ID args).
+const processTypeHash = "0x" + "42".repeat(32);
+
 // Send a pure CKB Intention
 const result = await sendIntention(
   signer,
   config,
-  "0x" + "42".repeat(32), // Process Type ID (32 bytes hex)
+  processTypeHash,
   new Uint8Array([1, 2, 3, 4]), // Opaque payload from Process plugin
   60_000_000_000n, // 600 CKB capacity in shannons
 );
@@ -111,12 +120,14 @@ const xUdt = {
   amount: 1_000_000n, // Amount to commit in the Intention
 };
 
+// Capacity must cover the CID lock + xUDT type + 16-byte amount (≥ ~260 CKB
+// for a secp User Lock with a small payload). Occupied capacity is allowed for xUDT.
 const result = await sendIntention(
   signer,
   config,
-  processTypeHash,
+  processTypeHash, // script hash of the Process TYPE_ID type script
   payloadData,
-  10_000_000_000n, // Intention capacity (can use occupied capacity for xUDT)
+  30_000_000_000n, // 300 CKB — above occupied capacity for a typical secp User Lock
   xUdt,
 );
 ```
@@ -129,7 +140,7 @@ import { findIntentionsByProcess } from "@ckb-cid/intention-ccc";
 const intentions = await findIntentionsByProcess(
   client,
   config,
-  "0x" + "42".repeat(32), // Process Type ID (32 bytes)
+  "0x" + "42".repeat(32), // script hash of the Process TYPE_ID type script
   100, // Limit
 );
 
@@ -171,10 +182,10 @@ import {
   reclaimTimeout,
 } from "@ckb-cid/intention-ccc";
 
-// Get a specific Intention
-const intention = await getIntention(client, txHash, 0);
+// Get a specific Intention (config verifies the cell is CID-locked)
+const intention = await getIntention(client, config, txHash, 0);
 if (!intention) {
-  console.log("Intention not found (transaction doesn't exist or invalid output index)");
+  console.log("Intention not found (missing tx, invalid index, or not a CID lock)");
   return;
 }
 
@@ -196,11 +207,12 @@ if (intention.status === "unknown") {
 
 // Only live Intentions can be reclaimed
 if (intention.status === "live") {
-  // Check if timeout has been reached (10800 blocks ~ 36 hours)
+  // Check if the 10,800-block timeout has been reached
   const canReclaim = await isTimeoutReached(client, intention);
   if (canReclaim) {
     console.log("Timeout reached, reclaiming...");
-    
+
+    // Keep a live CKB fee input under the exact embedded User Lock.
     // For secp256k1 user lock (default)
     const result = await reclaimTimeout(signer, config, intention);
     
@@ -221,9 +233,8 @@ if (intention.status === "live") {
 ```typescript
 import { estimateIntentionCost, estimateTimeoutReclaimFee } from "@ckb-cid/intention-ccc";
 
-// Estimate total cost for sending an Intention.
-// Takes the signer: occupied capacity is computed from the signer's user lock,
-// exactly as sendIntention does, so the same capacity rules apply.
+// Estimate net CKB cost for sending an Intention (Intention capacity + fee).
+// Change returned to the signer is not counted. Same collection path as sendIntention.
 const totalCost = await estimateIntentionCost(
   signer,
   config,
@@ -231,12 +242,11 @@ const totalCost = await estimateIntentionCost(
   payloadData,
   60_000_000_000n,
 );
-console.log(`Estimated total cost: ${totalCost} shannons`);
+console.log(`Estimated net cost: ${totalCost} shannons`);
 
 // Estimate fee for timeout reclaim.
-// Size is derived from the actual Intention cell (User Lock args, xUDT type/data)
-// and the reclaim transaction shape built by reclaimTimeout.
-const reclaimFee = await estimateTimeoutReclaimFee(client, config, intention);
+// Runs the same input collection as reclaimTimeout (no sign/broadcast).
+const reclaimFee = await estimateTimeoutReclaimFee(signer, config, intention);
 console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 ```
 
@@ -244,22 +254,22 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 
 ### Send Functions
 
-- `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell
-- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate total cost. Uses the signer's user lock to compute occupied capacity with the same rules as `sendIntention` (CKB: capacity strictly > occupied; xUDT: capacity >= occupied) and throws for the same invalid inputs (e.g. data2 user lock). `feeRate` defaults to the signer's client network fee rate (`signer.client.getFeeRate()`)
+- `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell. `processTypeHash` is the script hash of the Process state cell's TYPE_ID type script. Capacity: CKB must be strictly > occupied; xUDT may equal occupied. `feeRate` defaults to `signer.client.getFeeRate()`.
+- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate net CKB cost (`intentionCapacity + fee`) by running the same input collection and fee completion as `sendIntention` (no sign/broadcast), including lock cell deps from `prepareTransaction`. Change returned to the signer is not counted. `feeRate` defaults to `signer.client.getFeeRate()`.
 
 ### Query Functions
 
-- `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process Type ID
-- `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock
-- `getIntention(client, txHash, index)`: Get a specific Intention cell
+- `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is IntentionStatus `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); creating txs with CCC status `"rejected"`, `"unknown"`, or other non-collectable values are omitted. `"live"` candidates are confirmed with `getCellLive` so spent CCC-cache entries are skipped.
+- `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock (same status rules as `findIntentionsByProcess`).
+- `getIntention(client, config, txHash, index)`: Get a specific Intention cell. Returns `null` for non-CID locks, invalid output indexes, or non-collectable creating-tx CCC statuses (`"rejected"`, `"unknown"`, etc.); throws on malformed CID args.
 - `isTimeoutReached(client, intentionCell)`: Check if timeout has been reached
 
 ### Timeout Functions
 
-- `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction
-  - `options.feeRate?: bigint` - Optional fee rate in shannons per KB
+- `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction. Ensures a pure-capacity input locked by the embedded User Lock is present (not only AnyoneCanPay; typed or data-bearing User Lock cells are rejected).
+  - `options.feeRate?: bigint` - Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`)
   - `options.extraCellDeps?: CellDepLike[]` - Optional cell deps for non-secp user locks
-- `estimateTimeoutReclaimFee(client, config, intentionCell, feeRate?, extraCellDeps?)`: Estimate reclaim fee from the actual Intention cell and the reclaim transaction shape built by `reclaimTimeout` (assumes one fee input and one change output locked by the User Lock, secp256k1-sized lock witness). `feeRate` defaults to the client's network fee rate
+- `estimateTimeoutReclaimFee(signer, config, intentionCell, feeRate?, extraCellDeps?)`: Estimate reclaim fee by running the same fee-input collection as `reclaimTimeout` (no sign/broadcast). `feeRate` defaults to `signer.client.getFeeRate()`; `extraCellDeps` match `reclaimTimeout`.
 - `canReclaimTimeout(signer, intentionCell)`: Check if signer controls the User Lock
 
 ### Types

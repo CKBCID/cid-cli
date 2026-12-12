@@ -1,5 +1,9 @@
 import { ccc } from "@ckb-ccc/core";
 import { decodeCidArgs } from "@ckb-cid/intention";
+import {
+  getCommittedCreatingPackHeight,
+  resolveCreatingTransaction,
+} from "./creatingTx.js";
 import type {
   CidConfig,
   IntentionCell,
@@ -7,6 +11,7 @@ import type {
   SettlementHop,
 } from "./types.js";
 import {
+  assertValidEmbeddedUserLockHashType,
   decodeXUdtAmount,
   fromCkbScript,
   isStandardXUdt,
@@ -15,11 +20,84 @@ import {
 } from "./utils.js";
 
 /**
- * Find live Intention cells by Process type hash.
+ * Resolve discovery status for a cell yielded by `client.findCells`.
+ *
+ * CCC's client cache marks outputs of a just-sent transaction as usable before
+ * the tx is committed (and may keep them after rejection). Match `getIntention`
+ * for collectable cells:
+ * - CCC `"sent"` / `"pending"` / `"proposed"` (after raw re-check) → IntentionStatus `"pending"`
+ * - CCC `"committed"` (or no resolvable creating tx) → IntentionStatus `"live"`
+ * - CCC / raw `"rejected"` / `"unknown"` / other → `null` (skip; `getIntention` returns null)
+ *
+ * Note: CCC creating-tx status `"unknown"` is not IntentionStatus `"unknown"`
+ * (the latter is only used by `getIntention` for committed + indexer-lag spend checks).
+ *
+ * RPC errors from `getTransaction` / the public requestor propagate.
+ */
+async function resolveDiscoveryStatus(
+  client: ccc.Client,
+  cell: ccc.Cell,
+): Promise<IntentionStatus | null> {
+  const resolved = await resolveCreatingTransaction(client, cell.outPoint.txHash);
+  if (resolved.outcome === "absent") {
+    // Indexer/live path without a resolvable creating tx
+    return "live";
+  }
+  if (resolved.outcome === "non_collectable") {
+    return null;
+  }
+  if (
+    resolved.status === "sent" ||
+    resolved.status === "pending" ||
+    resolved.status === "proposed"
+  ) {
+    return "pending";
+  }
+  return "live";
+}
+
+/**
+ * For IntentionStatus `"live"`, confirm the outpoint is still unspent via
+ * `getCellLive`. CCC `findCells` yields the client cache first, so a locally
+ * cached output that was spent elsewhere can otherwise be reported as live.
+ * Returns the live cell (prefer on-chain data) or `null` to skip. RPC errors
+ * from `getCellLive` propagate — they are not treated as a missing cell.
+ * Pending discoveries are returned unchanged (not yet chain-live).
+ */
+async function confirmDiscoveryCell(
+  client: ccc.Client,
+  cell: ccc.Cell,
+  status: IntentionStatus,
+): Promise<ccc.Cell | null> {
+  if (status !== "live") {
+    return cell;
+  }
+  const live = await client.getCellLive(cell.outPoint, true);
+  if (!live) {
+    return null;
+  }
+  // Prefer the on-chain cell when it includes a lock; otherwise keep the
+  // findCells cell (callers/tests may return a bare confirmation object).
+  if (live.cellOutput?.lock) {
+    return live;
+  }
+  return cell;
+}
+
+/**
+ * Find Intention cells by Process type hash.
+ *
+ * Status is resolved the same way as `getIntention` for collectable cells:
+ * recently sent (still uncommitted) Intentions from the CCC client cache are
+ * reported as IntentionStatus `"pending"`; CCC-`committed` collectable cells
+ * are `"live"` only after `getCellLive` confirms the outpoint is still unspent
+ * (CCC `findCells` can yield spent cache entries). Creating transactions with
+ * CCC status `"rejected"`, `"unknown"`, or otherwise non-collectable are omitted,
+ * matching `getIntention` returning null for those outpoints.
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
- * @param processTypeHash - Process state cell TYPE_ID script hash (32 bytes hex)
+ * @param processTypeHash - Script hash of the Process state cell's TYPE_ID type script (32 bytes hex)
  * @param limit - Maximum number of cells to return (default: 100)
  * @returns Array of decoded Intention cells
  *
@@ -38,6 +116,13 @@ export async function findIntentionsByProcess(
   processTypeHash: string,
   limit = 100,
 ): Promise<IntentionCell[]> {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new RangeError("limit must be a nonnegative integer");
+  }
+  if (limit === 0) {
+    return [];
+  }
+
   const processTypeHashBytes = ccc.bytesFrom(toCccHex(processTypeHash));
   if (processTypeHashBytes.length !== 32) {
     throw new Error("processTypeHash must be 32 bytes");
@@ -61,8 +146,17 @@ export async function findIntentionsByProcess(
     },
     "asc",
   )) {
+    // Status / liveness lookup errors (RPC) propagate; only decode failures / rejects are skipped
+    const status = await resolveDiscoveryStatus(client, cell);
+    if (status === null) {
+      continue;
+    }
+    const liveCell = await confirmDiscoveryCell(client, cell, status);
+    if (!liveCell) {
+      continue;
+    }
     try {
-      const intention = await decodeIntentionCell(client, cell, "live");
+      const intention = await decodeIntentionCell(client, liveCell, status);
       decoded.push(intention);
       
       // Stop once we have enough valid results
@@ -71,8 +165,8 @@ export async function findIntentionsByProcess(
       }
     } catch (error) {
       // Skip malformed cells (invalid CID entry molecule encoding)
-      // For live cells, decodeIntentionCell only throws on malformed data, not network errors
-      // Network errors would propagate from the outer findCells iterator
+      // decodeIntentionCell only throws on malformed data, not network errors
+      // Network errors would propagate from findCells / getTransaction / getCellLive
       continue;
     }
   }
@@ -80,8 +174,13 @@ export async function findIntentionsByProcess(
 }
 
 /**
- * Find live Intention cells by user lock (embedded in Intention args).
+ * Find Intention cells by user lock (embedded in Intention args).
  * This requires fetching all cells with the CID lock and filtering client-side.
+ *
+ * Status matches `getIntention` for collectable cells (IntentionStatus `"live"`
+ * or `"pending"`); non-collectable creating-tx CCC statuses are omitted — see
+ * `findIntentionsByProcess`. Embedded User Lock is matched before `getCellLive`
+ * so other users' cells do not trigger live checks.
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
@@ -95,6 +194,13 @@ export async function findIntentionsByUser(
   userLock: ccc.ScriptLike,
   limit = 1000,
 ): Promise<IntentionCell[]> {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new RangeError("limit must be a nonnegative integer");
+  }
+  if (limit === 0) {
+    return [];
+  }
+
   const targetUserLock = ccc.Script.from(userLock);
   const targetUserLockHash = targetUserLock.hash();
 
@@ -117,27 +223,43 @@ export async function findIntentionsByUser(
     },
     "asc",
   )) {
-    let decoded: IntentionCell;
-    let embeddedUserLock: ccc.Script;
+    // Filter by embedded User Lock before status / getCellLive RPCs so other
+    // users' cells do not cost an extra live check (or abort on their RPC errors).
+    let belongsToUser = false;
     try {
-      decoded = await decodeIntentionCell(client, cell, "live");
-      // fromCkbScript can throw on unsupported hashType - treat as malformed cell
-      embeddedUserLock = fromCkbScript(decoded.userLock);
-    } catch (error) {
-      // Skip malformed cells (invalid CID entry molecule encoding or unsupported hashType)
-      // For live cells, decodeIntentionCell only throws on malformed data, not network errors
-      // Network errors would propagate from the outer findCells iterator
+      const preview = await decodeIntentionCell(client, cell, "live");
+      const embeddedUserLock = fromCkbScript(preview.userLock);
+      belongsToUser = embeddedUserLock.hash() === targetUserLockHash;
+    } catch {
+      // Skip malformed cells (invalid CID entry / unsupported hashType)
       continue;
     }
-    
-    // Check if this Intention belongs to the target user
-    if (embeddedUserLock.hash() === targetUserLockHash) {
-      results.push(decoded);
-      
-      // Stop once we have enough results
-      if (results.length >= limit) {
-        break;
-      }
+    if (!belongsToUser) {
+      continue;
+    }
+
+    // Status / liveness lookup errors (RPC) propagate for the target user's cells
+    const status = await resolveDiscoveryStatus(client, cell);
+    if (status === null) {
+      continue;
+    }
+    const liveCell = await confirmDiscoveryCell(client, cell, status);
+    if (!liveCell) {
+      continue;
+    }
+    let decoded: IntentionCell;
+    try {
+      decoded = await decodeIntentionCell(client, liveCell, status);
+    } catch {
+      // Skip if the live cell's args became undecodable
+      continue;
+    }
+
+    results.push(decoded);
+
+    // Stop once we have enough results (limit counts returned cells only)
+    if (results.length >= limit) {
+      break;
     }
   }
 
@@ -145,92 +267,159 @@ export async function findIntentionsByUser(
 }
 
 /**
+ * Whether a lock script is the configured CID Intention lock (code_hash + hash_type).
+ * Args are Intention-specific and are not part of the identity check.
+ */
+export function isCidIntentionLock(
+  lock: ccc.ScriptLike,
+  config: CidConfig,
+): boolean {
+  const script = ccc.Script.from(lock);
+  return (
+    script.codeHash.toLowerCase() === config.cidLock.codeHash.toLowerCase() &&
+    script.hashType === config.cidLock.hashType
+  );
+}
+
+/**
+ * True when `index` is a valid CKB output index for CCC OutPoint serialization:
+ * a non-negative integer that fits in a u32 (0 .. 2^32-1). Non-integers and
+ * overflows throw from CCC (`RangeError` / `struct.index - number overflow`);
+ * callers that want missing/invalid-index semantics should check this first.
+ */
+export function isValidOutputIndex(index: number): boolean {
+  return Number.isInteger(index) && index >= 0 && index <= 0xffffffff;
+}
+
+/**
  * Get a specific Intention cell by outpoint and decode it.
  *
+ * Distinguishes non-CID cells from malformed CID Intentions:
+ * - Output not locked by the configured CID lock → returns `null` (not an Intention)
+ * - Invalid output index (non-integer, negative, or u32 overflow) → returns `null`
+ * - Creating tx CCC-rejected / unknown (including rejected/unknown with a null body
+ *   that CCC would otherwise surface as a cached `"sent"` / `"pending"` /
+ *   `"proposed"` / `"committed"` record) → returns `null`
+ * - CID lock with malformed args → throws (recognized lock, invalid encoding)
+ *
  * @param client - CCC Client instance
+ * @param config - CID lock configuration (used to verify the cell's lock identity)
  * @param txHash - Transaction hash
- * @param index - Output index
- * @returns Decoded Intention cell with status, or null if not found
+ * @param index - Output index (must be a u32 integer; invalid indexes return null)
+ * @returns Decoded Intention cell with status, or null if not found / not a CID Intention
  */
 export async function getIntention(
   client: ccc.Client,
+  config: CidConfig,
   txHash: string,
   index: number,
 ): Promise<IntentionCell | null> {
+  // Reject indexes that CCC OutPoint serialization would throw on, so callers
+  // get the documented null-for-invalid-index behavior instead of RangeError.
+  if (!isValidOutputIndex(index)) {
+    return null;
+  }
+
   // First try to get as live cell
   const liveCell = await client.getCellLive({ txHash, index }, true);
-    if (liveCell) {
-      return decodeIntentionCell(client, liveCell, "live");
-    }
-
-    // Not live - check if creating transaction exists and its status
-    const txWithStatus = await client.getTransaction(txHash);
-    if (!txWithStatus) {
-      // Transaction doesn't exist
+  if (liveCell) {
+    if (!isCidIntentionLock(liveCell.cellOutput.lock, config)) {
       return null;
     }
+    return decodeIntentionCell(client, liveCell, "live");
+  }
 
-    // Check if the output index exists
-    const output = txWithStatus.transaction.getOutput(index);
-    if (!output) {
-      return null;
-    }
+  // Not live — resolve creating-tx status (including stale cache vs raw node status)
+  const resolved = await resolveCreatingTransaction(client, txHash);
+  if (resolved.outcome !== "present") {
+    return null;
+  }
 
-    // Check transaction status
-    const status = txWithStatus.status;
-    
-    // If transaction is sent, pending, or proposed, cell is pending (not yet committed)
-    // CCC waitTransaction treats "sent" like "pending"
-    if (status === "sent" || status === "pending" || status === "proposed") {
-      const cell = ccc.Cell.from({
-        ...output,
-        outPoint: { txHash, index },
-      });
-      return decodeIntentionCell(client, cell, "pending");
-    }
+  const { status, response: txWithStatus } = resolved;
 
-    // Transaction is committed but cell not live -> check if actually spent
-    if (status === "committed") {
-      const cell = ccc.Cell.from({
-        ...output,
-        outPoint: { txHash, index },
-      });
-      
-      // getCellLive miss for committed tx could mean spent OR indexer lag
-      // Verify by finding the spending transaction
-      // If indexer/RPC fails, the error propagates to the caller
-      const spendingInfo = await findSpendingTransaction(
-        client,
-        ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
-        cell.cellOutput.lock,
-      );
-      
-      if (spendingInfo) {
-        // Found spending tx -> definitely spent
-        // Pass spendingInfo to avoid double lookup in decodeIntentionCell
-        return decodeIntentionCell(client, cell, "spent", spendingInfo);
-      } else {
-        // No spending tx found (empty result from successful lookup)
-        // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
-        // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
-        // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
-        return decodeIntentionCell(client, cell, "unknown");
+  // Check if the output index exists
+  const output = txWithStatus.transaction.getOutput(index);
+  if (!output) {
+    return null;
+  }
+
+  // Non-CID locks are not Intentions (including pending/spent lookup paths)
+  if (!isCidIntentionLock(output.cellOutput.lock, config)) {
+    return null;
+  }
+
+  // If transaction is sent, pending, or proposed, cell is pending (not yet committed)
+  // CCC waitTransaction treats "sent" like "pending"
+  if (status === "sent" || status === "pending" || status === "proposed") {
+    const cell = ccc.Cell.from({
+      ...output,
+      outPoint: { txHash, index },
+    });
+    return decodeIntentionCell(client, cell, "pending");
+  }
+
+  // Transaction is committed but the earlier getCellLive missed — the Intention may
+  // have committed during this lookup. Re-check liveness before spent/unknown.
+  if (status === "committed") {
+    const nowLive = await client.getCellLive({ txHash, index }, true);
+    if (nowLive) {
+      if (!isCidIntentionLock(nowLive.cellOutput.lock, config)) {
+        return null;
       }
+      return decodeIntentionCell(client, nowLive, "live");
     }
 
-  // Unknown status or rejected
+    const cell = ccc.Cell.from({
+      ...output,
+      outPoint: { txHash, index },
+    });
+
+    // Still not live → spent OR indexer lag / reorg
+    // Verify by finding a *committed* spending transaction (raw re-check).
+    // If indexer/RPC fails, the error propagates to the caller
+    const spendingInfo = await findSpendingTransaction(
+      client,
+      ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
+      cell.cellOutput.lock,
+    );
+
+    if (spendingInfo) {
+      // Found committed spending tx -> definitely spent
+      // Pass spendingInfo to avoid double lookup in decodeIntentionCell
+      return decodeIntentionCell(client, cell, "spent", spendingInfo);
+    }
+
+    // No committed spender — after a reorg the cell may be live again, or the
+    // indexer may still lag. Prefer live when getCellLive confirms; else unknown.
+    const againLive = await client.getCellLive({ txHash, index }, true);
+    if (againLive) {
+      if (!isCidIntentionLock(againLive.cellOutput.lock, config)) {
+        return null;
+      }
+      return decodeIntentionCell(client, againLive, "live");
+    }
+
+    // Empty spend search / non-committed spender + still not live
+    // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
+    return decodeIntentionCell(client, cell, "unknown");
+  }
+
   return null;
 }
 
 /**
  * Decode an Intention cell from a CCC Cell.
- * 
+ * Exported for reclaim live-redecode so refund capacity/assets come from chain.
+ *
+ * data2 embedded User Locks remain readable; only sendIntention rejects creating
+ * with data2. Zero xUDT amounts are accepted on read for reclaim round-trip.
+ *
  * @param client - CCC client
  * @param cell - The Intention cell
  * @param knownStatus - Known status (live/pending/spent/unknown)
  * @param spendingInfo - Already-fetched spending transaction info (avoids double lookup)
  */
-async function decodeIntentionCell(
+export async function decodeIntentionCell(
   client: ccc.Client,
   cell: ccc.Cell,
   knownStatus?: IntentionStatus,
@@ -238,20 +427,26 @@ async function decodeIntentionCell(
 ): Promise<IntentionCell> {
   const lockArgs = ccc.bytesFrom(cell.cellOutput.lock.args);
   const decoded = decodeCidArgs(lockArgs);
+  // Reject hash_type bytes outside data/type/data1/data2 (0/1/2/4). data2 remains
+  // decodable on read; only sendIntention rejects creating with data2.
+  assertValidEmbeddedUserLockHashType(decoded.entry.userLock.hashType);
 
   const capacity = cell.cellOutput.capacity;
   let xUdt: IntentionCell["xUdt"];
+  const data = ccc.bytesFrom(cell.outputData ?? "0x");
+  const typeScript = cell.cellOutput.type;
 
-  if (cell.cellOutput.type) {
-    const typeScript = cell.cellOutput.type;
-    if (isStandardXUdt(typeScript)) {
-      const dataBytes = ccc.bytesFrom(cell.outputData ?? "0x");
-      const amount = decodeXUdtAmount(dataBytes);
-      xUdt = {
-        typeScript,
-        amount,
-      };
+  if (typeScript) {
+    if (!isStandardXUdt(typeScript)) {
+      throw new Error("Unsupported Intention asset type");
     }
+    const amount = decodeXUdtAmount(data);
+    xUdt = {
+      typeScript,
+      amount,
+    };
+  } else if (data.length !== 0) {
+    throw new Error("CKB Intention data must be empty");
   }
 
   // Determine status and settlement hop
@@ -302,8 +497,14 @@ async function decodeIntentionCell(
 
 /**
  * Find the transaction that spent a given outpoint using CCC indexer.
- * 
- * @returns The spending transaction if found, null if not found (empty result)
+ *
+ * Only returns a spender that is still CCC-/node-`committed` after the same
+ * raw requestor re-check used for creating transactions. A reorg can leave the
+ * indexer listing a spend while the node reports the spender as `unknown` /
+ * `rejected` (and CCC may still cache a committed body) — those must not be
+ * treated as confirmed spends.
+ *
+ * @returns The spending transaction if found and still committed, null otherwise
  * @throws Error if indexer/RPC lookup fails (network errors, etc.)
  */
 export async function findSpendingTransaction(
@@ -327,21 +528,29 @@ export async function findSpendingTransaction(
 
   // Check each transaction to see if it spends our specific outpoint
   for await (const txInfo of iterator) {
-    const txWithStatus = await client.getTransaction(txInfo.txHash);
-    if (txWithStatus) {
-      const tx = txWithStatus.transaction;
-      for (const input of tx.inputs) {
-        if (
-          input.previousOutput?.txHash === outPoint.txHash &&
-          Number(input.previousOutput?.index) === Number(outPoint.index)
-        ) {
-          return { txHash: txInfo.txHash, tx };
-        }
+    // Indexer can yield lock matches as outputs; only input hits are spenders.
+    if (txInfo.isInput === false) {
+      continue;
+    }
+    // Resolve status the same way as creating txs (raw re-check when cached)
+    const resolved = await resolveCreatingTransaction(client, txInfo.txHash);
+    if (resolved.outcome !== "present" || resolved.status !== "committed") {
+      // Pending / proposed / rejected / unknown / absent — not a confirmed spend
+      continue;
+    }
+
+    const tx = resolved.response.transaction;
+    for (const input of tx.inputs) {
+      if (
+        input.previousOutput?.txHash === outPoint.txHash &&
+        Number(input.previousOutput?.index) === Number(outPoint.index)
+      ) {
+        return { txHash: txInfo.txHash, tx };
       }
     }
   }
 
-  // Not found (empty result) - this is not an error
+  // Not found (empty result) or no committed spender - this is not an error
   return null;
 }
 
@@ -446,14 +655,17 @@ export async function isTimeoutReached(
     return false;
   }
 
-  // Get the transaction that created the Intention
-  // RPC errors propagate to the caller
-  const txWithStatus = await client.getTransaction(intentionCell.outPoint.txHash);
-  if (!txWithStatus || !txWithStatus.blockNumber) {
-    return false; // Transaction not confirmed
+  // Same creating-tx resolution as getIntention (raw re-check). A cached
+  // committed record that the node now reports as unknown/rejected is not
+  // treated as confirmed. RPC errors propagate to the caller.
+  const packHeight = await getCommittedCreatingPackHeight(
+    client,
+    intentionCell.outPoint.txHash,
+  );
+  if (packHeight === null) {
+    return false; // Not committed / no confirmation height
   }
 
-  const packHeight = txWithStatus.blockNumber;
   const tipHeader = await client.getTipHeader();
   const judgeHeight = tipHeader.number;
 

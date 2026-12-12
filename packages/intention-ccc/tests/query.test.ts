@@ -437,6 +437,168 @@ describe("findIntentionsByProcess search mode", () => {
     expect(rawStatusCalls).toBeGreaterThan(0);
   });
 
+  it.each([
+    ["pending", "rejected"],
+    ["pending", "unknown"],
+    ["proposed", "rejected"],
+    ["proposed", "unknown"],
+  ] as const)(
+    "omits cells when cached %s is hiding raw null-body %s",
+    async (cachedStatus, rawStatus) => {
+      // CCC caches successful pending/proposed replies; a later reject/unknown with
+      // transaction: null is dropped and the stale cache would otherwise look pending.
+      const cell = createMockCell(10 + (cachedStatus === "pending" ? 0 : 1));
+      const cached = {
+        status: cachedStatus,
+        transaction: ccc.Transaction.from({
+          outputs: [
+            {
+              lock: cell.cellOutput.lock,
+              capacity: cell.cellOutput.capacity,
+            },
+          ],
+          outputsData: [cell.outputData ?? "0x"],
+        }),
+      };
+      let rawCalls = 0;
+      let noCacheCalls = 0;
+      const mockClient = {
+        addressPrefix: "ckt",
+        requestor: {
+          async request(method: string) {
+            expect(method).toBe("get_transaction");
+            rawCalls++;
+            return {
+              transaction: null,
+              tx_status: { status: rawStatus },
+            };
+          },
+        },
+        async *findCells() {
+          yield cell;
+        },
+        async getTransaction() {
+          return cached;
+        },
+        async getTransactionNoCache() {
+          noCacheCalls++;
+          return undefined;
+        },
+        async getCellLive() {
+          // Rejected / unknown creating txs are not live; discovery should skip
+          // before getCellLive when status resolves to non-collectable.
+          return undefined;
+        },
+      } as unknown as ccc.Client;
+
+      const processTypeHash = "0x" + "00".repeat(31) + "42";
+      expect(
+        await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10),
+      ).toEqual([]);
+      expect(
+        await findIntentionsByUser(
+          mockClient,
+          mockConfig,
+          ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "type",
+            args: "0xaabb",
+          }),
+          10,
+        ),
+      ).toEqual([]);
+      expect(
+        await getIntention(mockClient, mockConfig, cell.outPoint.txHash, 0),
+      ).toBeNull();
+      expect(rawCalls).toBeGreaterThan(0);
+      expect(noCacheCalls).toBe(0);
+    },
+  );
+
+  it("does not call getCellLive for other users' cells in findIntentionsByUser", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const otherLockArgs = encodeCidArgs(
+      createCidArgs({
+        processTypeHash,
+        userLock: {
+          codeHash: new Uint8Array(32).fill(0x22),
+          hashType: 1 as const,
+          args: new Uint8Array([0x99]),
+        },
+        payloadData: new Uint8Array([1]),
+      }),
+    );
+    const mineLockArgs = encodeCidArgs(
+      createCidArgs({
+        processTypeHash,
+        userLock: {
+          codeHash: new Uint8Array(32).fill(0x11),
+          hashType: 1 as const,
+          args: new Uint8Array([0xaa, 0xbb]),
+        },
+        payloadData: new Uint8Array([2]),
+      }),
+    );
+    const otherCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "e1".repeat(32), index: 0 },
+      cellOutput: {
+        capacity: 100_000_000_000n,
+        lock: ccc.Script.from({
+          codeHash: mockConfig.cidLock.codeHash,
+          hashType: mockConfig.cidLock.hashType,
+          args: ccc.hexFrom(otherLockArgs),
+        }),
+      },
+      outputData: "0x",
+    });
+    const mineCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "e2".repeat(32), index: 0 },
+      cellOutput: {
+        capacity: 100_000_000_000n,
+        lock: ccc.Script.from({
+          codeHash: mockConfig.cidLock.codeHash,
+          hashType: mockConfig.cidLock.hashType,
+          args: ccc.hexFrom(mineLockArgs),
+        }),
+      },
+      outputData: "0x",
+    });
+
+    let liveChecks = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield otherCell;
+        yield mineCell;
+      },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
+      async getCellLive(outPoint: { txHash: string }) {
+        liveChecks++;
+        // Must only be asked about the target user's cell
+        expect(outPoint.txHash).toBe(mineCell.outPoint.txHash);
+        return mineCell;
+      },
+    } as unknown as ccc.Client;
+
+    const targetUserLock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const results = await findIntentionsByUser(
+      mockClient,
+      mockConfig,
+      targetUserLock,
+      10,
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]!.outPoint.txHash).toBe(mineCell.outPoint.txHash);
+    expect(liveChecks).toBe(1);
+  });
+
   it("returns an empty array when limit is <= 0", async () => {
     const cell = createMockCell(5);
     const mockClient = {

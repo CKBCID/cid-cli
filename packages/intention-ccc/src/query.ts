@@ -17,8 +17,9 @@ import {
 /**
  * Public JSON-RPC requestor when `client` is a CCC `ClientJsonRpc` (or a test
  * double exposing the same `requestor.request` surface). Used to read raw
- * `get_transaction` replies — CCC's transformer drops rejected txs with a null
- * body and `getTransaction` then falls back to a cached `"sent"` record.
+ * `get_transaction` replies — CCC's transformer drops rejected/unknown txs with
+ * a null body and `getTransaction` then falls back to a cached `"sent"`,
+ * `"pending"`, or `"proposed"` record.
  */
 function getPublicJsonRpcRequestor(
   client: ccc.Client,
@@ -39,13 +40,65 @@ type CreatingTxResolution =
       response: ccc.ClientTransactionResponse;
     };
 
+type RawTxStatusReply =
+  | {
+      transaction: unknown | null;
+      tx_status?: { status?: string };
+    }
+  | null
+  | undefined;
+
+/**
+ * Re-check node status when CCC may be serving a stale mempool/send-cache
+ * record (`sent` / `pending` / `proposed`). Trusts the raw reply only — no
+ * third `getTransactionNoCache` lookup.
+ */
+async function recheckCachedMempoolStatus(
+  client: ccc.Client,
+  txHash: string,
+  cached: ccc.ClientTransactionResponse,
+): Promise<CreatingTxResolution | null> {
+  const requestor = getPublicJsonRpcRequestor(client);
+  if (!requestor) {
+    return null;
+  }
+
+  const raw = (await requestor.request("get_transaction", [
+    ccc.hexFrom(txHash),
+  ])) as RawTxStatusReply;
+
+  if (raw == null) {
+    // No structured reply — keep the CCC-cached mempool/send status
+    return null;
+  }
+
+  const rawStatus = raw.tx_status?.status;
+  if (rawStatus === "rejected" || rawStatus === "unknown") {
+    return { outcome: "non_collectable" };
+  }
+  if (
+    rawStatus === "pending" ||
+    rawStatus === "proposed" ||
+    rawStatus === "committed"
+  ) {
+    // Trust raw status; keep cached body (creating-tx outputs are immutable)
+    return { outcome: "present", status: rawStatus, response: cached };
+  }
+  if (rawStatus === "sent") {
+    return { outcome: "present", status: "sent", response: cached };
+  }
+  // Unrecognized raw status — treat as non-collectable
+  return { outcome: "non_collectable" };
+}
+
 /**
  * Resolve the creating transaction for an Intention outpoint.
  *
- * When CCC reports `"sent"` (local send-cache only), re-check via the public
- * `client.requestor.request("get_transaction", …)` path so a node reply of
- * `{ transaction: null, tx_status.status: "rejected" }` is not mistaken for
- * still-pending. Clients without a requestor keep using `getTransaction` only.
+ * When CCC reports `"sent"`, `"pending"`, or `"proposed"`, re-check via the
+ * public `client.requestor.request("get_transaction", …)` path so a later node
+ * reply of `{ transaction: null, tx_status.status: "rejected"|"unknown" }` is
+ * not hidden by the cached mempool/send record. Clients without a requestor
+ * keep using `getTransaction` only.
  */
 async function resolveCreatingTransaction(
   client: ccc.Client,
@@ -53,38 +106,17 @@ async function resolveCreatingTransaction(
 ): Promise<CreatingTxResolution> {
   const response = await client.getTransaction(txHash);
 
-  if (response?.status === "sent") {
-    const requestor = getPublicJsonRpcRequestor(client);
-    if (requestor) {
-      const raw = (await requestor.request("get_transaction", [
-        ccc.hexFrom(txHash),
-      ])) as
-        | {
-            transaction: unknown | null;
-            tx_status?: { status?: string };
-          }
-        | null
-        | undefined;
-
-      if (raw != null) {
-        const rawStatus = raw.tx_status?.status;
-        if (rawStatus === "rejected" || rawStatus === "unknown") {
-          return { outcome: "non_collectable" };
-        }
-        if (
-          rawStatus === "pending" ||
-          rawStatus === "proposed" ||
-          rawStatus === "committed"
-        ) {
-          // Trust the raw RPC status and keep the cached body (creating-tx outputs
-          // are immutable). Do not call getTransactionNoCache here: a concurrent
-          // reject can return rejected (with or without a body) and disagree with
-          // raw, which previously made discovery/"getIntention" diverge.
-          return { outcome: "present", status: rawStatus, response };
-        }
-      }
-      // raw == null: node has not heard of the tx — local "sent" cache is still pending
+  if (
+    response &&
+    (response.status === "sent" ||
+      response.status === "pending" ||
+      response.status === "proposed")
+  ) {
+    const rechecked = await recheckCachedMempoolStatus(client, txHash, response);
+    if (rechecked) {
+      return rechecked;
     }
+    // No requestor, or raw == null: keep CCC-cached mempool/send status
   }
 
   if (!response) {
@@ -108,9 +140,9 @@ async function resolveCreatingTransaction(
  * CCC's client cache marks outputs of a just-sent transaction as usable before
  * the tx is committed (and may keep them after rejection). Match `getIntention`
  * for collectable cells:
- * - CCC `"sent"` / `"pending"` / `"proposed"` → IntentionStatus `"pending"`
+ * - CCC `"sent"` / `"pending"` / `"proposed"` (after raw re-check) → IntentionStatus `"pending"`
  * - CCC `"committed"` (or no resolvable creating tx) → IntentionStatus `"live"`
- * - CCC `"rejected"` / `"unknown"` / other → `null` (skip; `getIntention` returns null)
+ * - CCC / raw `"rejected"` / `"unknown"` / other → `null` (skip; `getIntention` returns null)
  *
  * Note: CCC creating-tx status `"unknown"` is not IntentionStatus `"unknown"`
  * (the latter is only used by `getIntention` for committed + indexer-lag spend checks).
@@ -259,7 +291,8 @@ export async function findIntentionsByProcess(
  *
  * Status matches `getIntention` for collectable cells (IntentionStatus `"live"`
  * or `"pending"`); non-collectable creating-tx CCC statuses are omitted — see
- * `findIntentionsByProcess`.
+ * `findIntentionsByProcess`. Embedded User Lock is matched before `getCellLive`
+ * so other users' cells do not trigger live checks.
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
@@ -299,7 +332,22 @@ export async function findIntentionsByUser(
     },
     "asc",
   )) {
-    // Status / liveness lookup errors (RPC) propagate; only decode failures / rejects are skipped
+    // Filter by embedded User Lock before status / getCellLive RPCs so other
+    // users' cells do not cost an extra live check (or abort on their RPC errors).
+    let belongsToUser = false;
+    try {
+      const preview = await decodeIntentionCell(client, cell, "live");
+      const embeddedUserLock = fromCkbScript(preview.userLock);
+      belongsToUser = embeddedUserLock.hash() === targetUserLockHash;
+    } catch {
+      // Skip malformed cells (invalid CID entry / unsupported hashType)
+      continue;
+    }
+    if (!belongsToUser) {
+      continue;
+    }
+
+    // Status / liveness lookup errors (RPC) propagate for the target user's cells
     const status = await resolveDiscoveryStatus(client, cell);
     if (status === null) {
       continue;
@@ -309,26 +357,18 @@ export async function findIntentionsByUser(
       continue;
     }
     let decoded: IntentionCell;
-    let embeddedUserLock: ccc.Script;
     try {
       decoded = await decodeIntentionCell(client, liveCell, status);
-      // fromCkbScript can throw on unsupported hashType - treat as malformed cell
-      embeddedUserLock = fromCkbScript(decoded.userLock);
-    } catch (error) {
-      // Skip malformed cells (invalid CID entry molecule encoding or unsupported hashType)
-      // decodeIntentionCell only throws on malformed data, not network errors
-      // Network errors would propagate from findCells / getTransaction / getCellLive
+    } catch {
+      // Skip if the live cell's args became undecodable
       continue;
     }
-    
-    // Check if this Intention belongs to the target user
-    if (embeddedUserLock.hash() === targetUserLockHash) {
-      results.push(decoded);
-      
-      // Stop once we have enough results
-      if (results.length >= limit) {
-        break;
-      }
+
+    results.push(decoded);
+
+    // Stop once we have enough results (limit counts returned cells only)
+    if (results.length >= limit) {
+      break;
     }
   }
 

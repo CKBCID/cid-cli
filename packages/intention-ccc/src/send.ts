@@ -306,13 +306,14 @@ async function selectUdtInputsForSendableTx(
   }
 
   // Prefer CCC's selection when it already satisfies the u128 aggregate rule.
+  // Otherwise search the full live set immediately — a pads-first CCC selection
+  // often omits the only mixed cover, and searching that partial set alone must
+  // not fail-closed before the full wallet is considered.
   let chosen: UdtCandidate[] | null = null;
   if (selected.length > 0 && isUdtAggregateValid(selected, needed)) {
     chosen = selected;
   } else {
-    chosen =
-      findSmallValidUdtSubset(selected, needed, selectedKeys) ??
-      findSmallValidUdtSubset(all, needed, selectedKeys);
+    chosen = findSmallValidUdtSubset(all, needed, selectedKeys);
   }
 
   if (!chosen) {
@@ -1311,29 +1312,20 @@ function findMinCountValidCover(
       best,
     );
     best = exact.best;
-    if (!best && exact.exhausted) {
-      return null;
+    if (best) {
+      // Have a cover: even if exact was inconclusive, do not reject the wallet.
+      return best.subset;
     }
-    if (!best && !exact.exhausted) {
-      throw new Error(
-        `xUDT input selection search exceeded bounds without finding a u128-valid ` +
-          `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
-      );
-    }
-    // Have a cover: even if exact was inconclusive, do not reject the wallet.
-    return best!.subset;
+    // Inconclusive or exhausted with no cover — return null so the caller can
+    // try a larger candidate set (e.g. CCC's partial selection → full pool).
+    // Throwing here would treat a subset miss as proof the wallet is unfundable.
+    return null;
   }
 
   if (best) {
     return best.subset;
   }
-  if (primary.exhausted && focused.length >= pool.length) {
-    return null;
-  }
-  throw new Error(
-    `xUDT input selection search exceeded bounds without finding a u128-valid ` +
-      `cover for amount ${needed}; refusing to build a potentially invalid transaction.`,
-  );
+  return null;
 }
 
 function exhaustiveMinCountValidCover(

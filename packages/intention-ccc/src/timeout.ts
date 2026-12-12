@@ -156,10 +156,23 @@ async function transactionHasLockInput(
 }
 
 /**
+ * True when a cell matches CCC capacity collection: no type script and empty
+ * output data. Reclaim refunds Intention capacity/data, so spending a User Lock
+ * cell that holds application data would destroy that data.
+ */
+function isPureCapacityCell(cell: ccc.Cell): boolean {
+  if (cell.cellOutput.type) {
+    return false;
+  }
+  return ccc.bytesFrom(cell.outputData ?? "0x").length === 0;
+}
+
+/**
  * Ensure the transaction includes a live pure-capacity input locked by the
  * exact embedded User Lock (not merely an AnyoneCanPay lock tied to the same
- * key, and not a typed cell such as xUDT/NFT — those would leave an unbalanced
- * type script because fee completion only collects capacity).
+ * key, and not a typed or data-bearing cell — those would leave an unbalanced
+ * type script or lose application data, because fee completion only collects
+ * empty-data capacity cells).
  */
 async function ensureEmbeddedUserLockInput(
   tx: ccc.Transaction,
@@ -167,20 +180,20 @@ async function ensureEmbeddedUserLockInput(
   userLock: ccc.Script,
 ): Promise<void> {
   if (await transactionHasLockInput(tx, client, userLock)) {
-    // Confirm an existing match is pure capacity; typed User Lock inputs are not enough
+    // Confirm an existing match is pure capacity; typed/data User Lock inputs are not enough
     const lockHash = userLock.hash();
     for (const input of tx.inputs) {
       const cell = await input.getCell(client);
-      if (cell.cellOutput.lock.hash() === lockHash && !cell.cellOutput.type) {
+      if (cell.cellOutput.lock.hash() === lockHash && isPureCapacityCell(cell)) {
         return;
       }
     }
-    // Only typed User Lock inputs present — keep looking for a pure-capacity cell
+    // Only typed/data User Lock inputs present — keep looking for a pure-capacity cell
   }
 
-  // Only pure-capacity cells: reclaim fee path does not balance type scripts
+  // Only pure-capacity cells: reclaim fee path does not balance type scripts or preserve data
   for await (const cell of client.findCellsByLock(userLock, null, true)) {
-    if (cell.cellOutput.type) {
+    if (!isPureCapacityCell(cell)) {
       continue;
     }
     if (tx.inputs.some((input) => input.previousOutput.eq(cell.outPoint))) {

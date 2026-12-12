@@ -36,6 +36,9 @@ describe("findIntentionsByProcess search mode", () => {
         // Return empty to end iteration
         return;
       },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
     } as unknown as ccc.Client;
 
     const processTypeHash = "0x" + "42".repeat(32);
@@ -55,6 +58,9 @@ describe("findIntentionsByProcess search mode", () => {
           yield createMockCell(i);
         }
       },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
     } as unknown as ccc.Client;
 
     const processTypeHash = "0x" + "42".repeat(32);
@@ -63,6 +69,49 @@ describe("findIntentionsByProcess search mode", () => {
     
     // Should stop after limit cells
     expect(result.length).toBeLessThanOrEqual(limit);
+  });
+
+  it("reports pending when the creating tx is still uncommitted (CCC send cache)", async () => {
+    const cell = createMockCell(1);
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction(txHash: string) {
+        expect(txHash).toBe(cell.outPoint.txHash);
+        return {
+          status: "sent",
+          transaction: ccc.Transaction.from({}),
+        };
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    const result = await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.status).toBe("pending");
+  });
+
+  it("reports live when the creating tx is committed", async () => {
+    const cell = createMockCell(2);
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return {
+          status: "committed",
+          transaction: ccc.Transaction.from({}),
+        };
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "00".repeat(31) + "42";
+    const result = await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.status).toBe("live");
   });
 });
 
@@ -76,6 +125,9 @@ describe("findIntentionsByUser search mode", () => {
         expect(key.script.args).toBe("0x");
         return;
       },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
+      },
     } as unknown as ccc.Client;
 
     const userLock = ccc.Script.from({
@@ -86,6 +138,53 @@ describe("findIntentionsByUser search mode", () => {
 
     const result = await findIntentionsByUser(mockClient, mockConfig, userLock, 10);
     expect(result).toEqual([]);
+  });
+
+  it("reports pending for uncommitted creating txs found via discovery", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLockBytes = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const lockArgsBytes = encodeCidArgs(
+      createCidArgs({
+        processTypeHash,
+        userLock: userLockBytes,
+        payloadData: new Uint8Array([1, 2, 3]),
+      }),
+    );
+    const cell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "cd".repeat(32), index: 0 },
+      cellOutput: {
+        capacity: 100_000_000_000n,
+        lock: ccc.Script.from({
+          codeHash: mockConfig.cidLock.codeHash,
+          hashType: mockConfig.cidLock.hashType,
+          args: ccc.hexFrom(lockArgsBytes),
+        }),
+      },
+      outputData: "0x",
+    });
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield cell;
+      },
+      async getTransaction() {
+        return { status: "pending", transaction: ccc.Transaction.from({}) };
+      },
+    } as unknown as ccc.Client;
+
+    const userLock = ccc.Script.from({
+      codeHash: ccc.hexFrom(userLockBytes.codeHash),
+      hashType: "type",
+      args: ccc.hexFrom(userLockBytes.args),
+    });
+    const result = await findIntentionsByUser(mockClient, mockConfig, userLock, 10);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.status).toBe("pending");
   });
 });
 
@@ -473,6 +572,9 @@ describe("getIntention status detection", () => {
       addressPrefix: "ckt",
       async *findCells() {
         yield mockCell;
+      },
+      async getTransaction() {
+        return { status: "committed", transaction: ccc.Transaction.from({}) };
       },
     } as unknown as ccc.Client;
 

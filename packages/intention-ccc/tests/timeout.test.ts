@@ -610,6 +610,85 @@ describe("reclaimTimeout header deps", () => {
       reclaimTimeout(mockSigner, mockConfig, mockIntention),
     ).rejects.toThrow(/live capacity cell locked by the Intention's User Lock/i);
   });
+
+  it("fails clearly when the only untyped User Lock cell has non-empty output data", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const userLock = userLockScriptFrom(mockIntention);
+    const dataBearing = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "78".repeat(32), index: 0 },
+      cellOutput: {
+        capacity: 200_000_000_000n,
+        lock: userLock,
+      },
+      // Untyped but holds application data — must not be spent for reclaim fee
+      outputData: ccc.hexFrom(new Uint8Array([0xde, 0xad, 0xbe, 0xef])),
+    });
+
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getTransaction() {
+          return {
+            transaction: ccc.Transaction.from({}),
+            status: "committed",
+            blockNumber: packHeight,
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumber(height: bigint) {
+          return {
+            number: height,
+            hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getKnownScript() {
+          return { cellDeps: [] };
+        },
+        async getCellDeps() {
+          return [];
+        },
+      },
+      mockIntention,
+      { userLockCells: [dataBearing] },
+    ) as unknown as ccc.Client;
+
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return { script: userLock };
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+
+    await expect(
+      reclaimTimeout(mockSigner, mockConfig, mockIntention),
+    ).rejects.toThrow(/live capacity cell locked by the Intention's User Lock/i);
+  });
 });
 
 describe("estimateTimeoutReclaimFee", () => {
@@ -765,15 +844,53 @@ describe("estimateTimeoutReclaimFee", () => {
     expect(withDep).toBeGreaterThanOrEqual(base);
   });
 
-  it("matches the fee of a completed reclaim-shaped transaction for the same wallet", async () => {
+  it("matches the fee of the transaction reclaimTimeout builds (without broadcasting)", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
     const intention = makeIntention({ userLockArgs: new Uint8Array(28) });
-    const { signer, feeCells } = makeFundingSigner(intention);
+
+    const { signer, client, feeCells } = makeFundingSigner(intention, {
+      feeRate: 1000n,
+      extraClient: {
+        async getTransaction() {
+          return {
+            transaction: ccc.Transaction.from({}),
+            status: "committed",
+            blockNumber: packHeight,
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumber(height: bigint) {
+          return {
+            number: height,
+            hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+      },
+    });
 
     const estimate = await estimateTimeoutReclaimFee(signer, mockConfig, intention, 1000n);
 
-    // Rebuild via the same completion path and compare getFee
-    const again = await estimateTimeoutReclaimFee(signer, mockConfig, intention, 1000n);
-    expect(again).toBe(estimate);
+    let builtTx: ccc.Transaction | undefined;
+    const reclaimSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "bb".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    await reclaimTimeout(reclaimSigner, mockConfig, intention, { feeRate: 1000n });
+
+    expect(builtTx).toBeDefined();
+    const actualFee = await builtTx!.getFee(client);
+    expect(estimate).toBe(actualFee);
     expect(feeCells.length).toBeGreaterThan(0);
     expect(estimate).toBeGreaterThan(0n);
   });

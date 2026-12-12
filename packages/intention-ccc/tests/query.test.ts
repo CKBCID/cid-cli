@@ -442,12 +442,21 @@ describe("findIntentionsByProcess search mode", () => {
     ["pending", "unknown"],
     ["proposed", "rejected"],
     ["proposed", "unknown"],
+    ["committed", "rejected"],
+    ["committed", "unknown"],
   ] as const)(
     "omits cells when cached %s is hiding raw null-body %s",
     async (cachedStatus, rawStatus) => {
       // CCC caches successful pending/proposed replies; a later reject/unknown with
       // transaction: null is dropped and the stale cache would otherwise look pending.
-      const cell = createMockCell(10 + (cachedStatus === "pending" ? 0 : 1));
+      const cell = createMockCell(
+        10 +
+          (cachedStatus === "pending"
+            ? 0
+            : cachedStatus === "proposed"
+              ? 1
+              : 2),
+      );
       const cached = {
         status: cachedStatus,
         transaction: ccc.Transaction.from({
@@ -514,6 +523,129 @@ describe("findIntentionsByProcess search mode", () => {
       expect(noCacheCalls).toBe(0);
     },
   );
+
+  it("returns null (not IntentionStatus unknown) when cached committed hides raw unknown", async () => {
+    const cell = createMockCell(20);
+    const cachedCommitted = {
+      status: "committed" as const,
+      transaction: ccc.Transaction.from({
+        outputs: [
+          {
+            lock: cell.cellOutput.lock,
+            capacity: cell.cellOutput.capacity,
+          },
+        ],
+        outputsData: [cell.outputData ?? "0x"],
+      }),
+    };
+    const mockClient = {
+      addressPrefix: "ckt",
+      requestor: {
+        async request() {
+          return {
+            transaction: null,
+            tx_status: { status: "unknown" },
+          };
+        },
+      },
+      async getCellLive() {
+        return undefined;
+      },
+      async getTransaction() {
+        return cachedCommitted;
+      },
+      async *findCells() {
+        yield cell;
+      },
+      async *findTransactions() {
+        // Must not classify as IntentionStatus "unknown" via spend search
+        throw new Error("must not search spends for a creating tx the node reports unknown");
+      },
+    } as unknown as ccc.Client;
+
+    expect(
+      await getIntention(mockClient, mockConfig, cell.outPoint.txHash, 0),
+    ).toBeNull();
+    expect(
+      await findIntentionsByProcess(
+        mockClient,
+        mockConfig,
+        "0x" + "00".repeat(31) + "42",
+        10,
+      ),
+    ).toEqual([]);
+  });
+
+  it("returns live when the creating tx commits after the first getCellLive miss", async () => {
+    // Race: live miss while still pending, then creating status becomes committed
+    // and the output is live — must not classify as IntentionStatus "unknown".
+    const cell = createMockCell(21);
+    let liveChecks = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      requestor: {
+        async request() {
+          return {
+            transaction: { version: "0x0" },
+            tx_status: { status: "committed" },
+          };
+        },
+      },
+      async getCellLive() {
+        liveChecks++;
+        if (liveChecks === 1) {
+          return undefined; // initial miss (tx not committed yet / indexer lag)
+        }
+        return cell; // committed during lookup
+      },
+      async getTransaction() {
+        return {
+          status: "pending",
+          transaction: ccc.Transaction.from({
+            outputs: [
+              {
+                lock: cell.cellOutput.lock,
+                capacity: cell.cellOutput.capacity,
+              },
+            ],
+            outputsData: [cell.outputData ?? "0x"],
+          }),
+        };
+      },
+      async *findTransactions() {
+        throw new Error("must not search spends when the cell became live");
+      },
+      async *findCells() {
+        yield cell;
+      },
+    } as unknown as ccc.Client;
+
+    const intention = await getIntention(
+      mockClient,
+      mockConfig,
+      cell.outPoint.txHash,
+      0,
+    );
+    expect(intention).not.toBeNull();
+    expect(intention!.status).toBe("live");
+    expect(liveChecks).toBeGreaterThanOrEqual(2);
+
+    // Discovery re-checks liveness after status resolution (always live here)
+    const discoveryClient = {
+      ...mockClient,
+      async getCellLive() {
+        return cell;
+      },
+    } as unknown as ccc.Client;
+    const discovered = await findIntentionsByProcess(
+      discoveryClient,
+      mockConfig,
+      "0x" + "00".repeat(31) + "42",
+      10,
+    );
+    expect(discovered).toHaveLength(1);
+    expect(discovered[0]!.status).toBe("live");
+  });
 
   it("does not call getCellLive for other users' cells in findIntentionsByUser", async () => {
     const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");

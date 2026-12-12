@@ -45,10 +45,13 @@ function makeUserLockCapacityCell(intention: IntentionCell): ccc.Cell {
 function attachReclaimCellMocks(
   client: Record<string, unknown>,
   intention: IntentionCell,
-  opts?: { userLockCells?: ccc.Cell[] },
+  opts?: { userLockCells?: ccc.Cell[]; spentOutPoints?: Set<string> },
 ) {
   const userLock = userLockScriptFrom(intention);
   const cells = opts?.userLockCells ?? [makeUserLockCapacityCell(intention)];
+  const spent = opts?.spentOutPoints ?? new Set<string>();
+  const outKey = (txHash: string, index: number | bigint) =>
+    `${txHash}#${Number(index)}`;
   client.getCell = async (outPoint: { txHash: string; index: number | bigint }) => {
     const index = Number(outPoint.index);
     if (
@@ -73,6 +76,16 @@ function attachReclaimCellMocks(
     );
     if (hit) return hit;
     throw new Error(`Cell not found: ${outPoint.txHash}#${index}`);
+  };
+  client.getCellLive = async (outPoint: { txHash: string; index: number | bigint }) => {
+    if (spent.has(outKey(outPoint.txHash, outPoint.index))) {
+      return undefined;
+    }
+    const index = Number(outPoint.index);
+    const hit = cells.find(
+      (c) => c.outPoint.txHash === outPoint.txHash && Number(c.outPoint.index) === index,
+    );
+    return hit;
   };
   client.findCellsByLock = async function* (
     lock: ccc.ScriptLike,
@@ -611,6 +624,108 @@ describe("reclaimTimeout header deps", () => {
     ).rejects.toThrow(/live capacity cell locked by the Intention's User Lock/i);
   });
 
+  it("skips a spent cached User Lock fee cell and selects a live replacement", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const userLock = userLockScriptFrom(mockIntention);
+    const spentCached = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "71".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+    const liveReplacement = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "72".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+
+    let capturedTx: ccc.Transaction | undefined;
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getTransaction() {
+          return {
+            transaction: ccc.Transaction.from({}),
+            status: "committed",
+            blockNumber: packHeight,
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumber(height: bigint) {
+          return {
+            number: height,
+            hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getKnownScript() {
+          return { cellDeps: [] };
+        },
+        async getCellDeps() {
+          return [];
+        },
+      },
+      mockIntention,
+      {
+        userLockCells: [spentCached, liveReplacement],
+        spentOutPoints: new Set([`${spentCached.outPoint.txHash}#0`]),
+      },
+    ) as unknown as ccc.Client;
+
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return { script: userLock };
+      },
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        capturedTx = ccc.Transaction.from(txLike);
+        return "0x" + "bb".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
+
+    await expect(
+      reclaimTimeout(mockSigner, mockConfig, mockIntention),
+    ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
+
+    expect(capturedTx).toBeDefined();
+    const feeInput = capturedTx!.inputs.find(
+      (input) =>
+        input.previousOutput.txHash === liveReplacement.outPoint.txHash,
+    );
+    expect(feeInput).toBeDefined();
+    expect(
+      capturedTx!.inputs.some(
+        (input) => input.previousOutput.txHash === spentCached.outPoint.txHash,
+      ),
+    ).toBe(false);
+  });
+
   it("fails clearly when the only untyped User Lock cell has non-empty output data", async () => {
     const packHeight = 1000n;
     const judgeHeight = 12000n;
@@ -732,17 +847,25 @@ describe("estimateTimeoutReclaimFee", () => {
 
   function makeFundingSigner(
     intention: IntentionCell,
-    opts?: { feeRate?: bigint; cellCapacities?: bigint[]; extraClient?: Record<string, unknown> },
+    opts?: {
+      feeRate?: bigint;
+      cellCapacities?: bigint[];
+      feeCells?: ccc.Cell[];
+      spentOutPoints?: Set<string>;
+      extraClient?: Record<string, unknown>;
+    },
   ) {
     const userLock = userLockScriptFrom(intention);
     const caps = opts?.cellCapacities ?? [10_000_000_000_000n];
-    const feeCells = caps.map((capacity, i) =>
-      ccc.Cell.from({
-        outPoint: { txHash: "0x" + (0xa0 + i).toString(16).padStart(2, "0").repeat(32), index: 0 },
-        cellOutput: { capacity, lock: userLock },
-        outputData: "0x",
-      }),
-    );
+    const feeCells =
+      opts?.feeCells ??
+      caps.map((capacity, i) =>
+        ccc.Cell.from({
+          outPoint: { txHash: "0x" + (0xa0 + i).toString(16).padStart(2, "0").repeat(32), index: 0 },
+          cellOutput: { capacity, lock: userLock },
+          outputData: "0x",
+        }),
+      );
 
     const getFeeRate = vi.fn(async () => opts?.feeRate ?? 1000n);
 
@@ -766,6 +889,7 @@ describe("estimateTimeoutReclaimFee", () => {
 
     const client = attachReclaimCellMocks(clientBase, intention, {
       userLockCells: feeCells,
+      spentOutPoints: opts?.spentOutPoints,
     }) as unknown as ccc.Client;
 
     const signer = {
@@ -893,6 +1017,98 @@ describe("estimateTimeoutReclaimFee", () => {
     expect(estimate).toBe(actualFee);
     expect(feeCells.length).toBeGreaterThan(0);
     expect(estimate).toBeGreaterThan(0n);
+  });
+
+  it("skips spent cached fee cells so estimate matches the reclaim that uses the live replacement", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const userLock = userLockScriptFrom(intention);
+    const spentCached = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "81".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+    const liveReplacement = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "82".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+
+    const { signer, client } = makeFundingSigner(intention, {
+      feeRate: 1000n,
+      feeCells: [spentCached, liveReplacement],
+      spentOutPoints: new Set([`${spentCached.outPoint.txHash}#0`]),
+      extraClient: {
+        async getTransaction() {
+          return {
+            transaction: ccc.Transaction.from({}),
+            status: "committed",
+            blockNumber: packHeight,
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumber(height: bigint) {
+          return {
+            number: height,
+            hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+      },
+    });
+
+    const estimate = await estimateTimeoutReclaimFee(signer, mockConfig, intention, 1000n);
+
+    let builtTx: ccc.Transaction | undefined;
+    const reclaimSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "bb".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    await reclaimTimeout(reclaimSigner, mockConfig, intention, { feeRate: 1000n });
+
+    expect(builtTx).toBeDefined();
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === spentCached.outPoint.txHash,
+      ),
+    ).toBe(false);
+    expect(
+      builtTx!.inputs.some(
+        (input) => input.previousOutput.txHash === liveReplacement.outPoint.txHash,
+      ),
+    ).toBe(true);
+    expect(estimate).toBe(await builtTx!.getFee(client));
+  });
+
+  it("propagates getCellLive RPC errors when selecting a fee input", async () => {
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const userLock = userLockScriptFrom(intention);
+    const feeCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "83".repeat(32), index: 0 },
+      cellOutput: { capacity: 200_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+    const { signer, client } = makeFundingSigner(intention, {
+      feeCells: [feeCell],
+    });
+    // Override after attachReclaimCellMocks so the live-check path is what throws
+    (client as { getCellLive: unknown }).getCellLive = async () => {
+      throw new Error("RPC get_live_cell failed");
+    };
+
+    await expect(
+      estimateTimeoutReclaimFee(signer, mockConfig, intention, 1000n),
+    ).rejects.toThrow(/RPC get_live_cell failed/);
   });
 
   it("succeeds when fee capacity is fragmented across multiple cells", async () => {

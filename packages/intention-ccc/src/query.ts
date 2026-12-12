@@ -49,11 +49,12 @@ type RawTxStatusReply =
   | undefined;
 
 /**
- * Re-check node status when CCC may be serving a stale mempool/send-cache
- * record (`sent` / `pending` / `proposed`). Trusts the raw reply only — no
- * third `getTransactionNoCache` lookup.
+ * Re-check node status when CCC may be serving a stale cached record
+ * (`sent` / `pending` / `proposed` / `committed`). Trusts the raw reply only —
+ * no third `getTransactionNoCache` lookup. Needed so a reorg/`unknown` or
+ * reject with a null body is not hidden by a cached committed (or mempool) reply.
  */
-async function recheckCachedMempoolStatus(
+async function recheckCachedTxStatus(
   client: ccc.Client,
   txHash: string,
   cached: ccc.ClientTransactionResponse,
@@ -68,7 +69,7 @@ async function recheckCachedMempoolStatus(
   ])) as RawTxStatusReply;
 
   if (raw == null) {
-    // No structured reply — keep the CCC-cached mempool/send status
+    // No structured reply — keep the CCC-cached status
     return null;
   }
 
@@ -94,11 +95,12 @@ async function recheckCachedMempoolStatus(
 /**
  * Resolve the creating transaction for an Intention outpoint.
  *
- * When CCC reports `"sent"`, `"pending"`, or `"proposed"`, re-check via the
- * public `client.requestor.request("get_transaction", …)` path so a later node
- * reply of `{ transaction: null, tx_status.status: "rejected"|"unknown" }` is
- * not hidden by the cached mempool/send record. Clients without a requestor
- * keep using `getTransaction` only.
+ * When CCC reports `"sent"`, `"pending"`, `"proposed"`, or `"committed"`,
+ * re-check via the public `client.requestor.request("get_transaction", …)` path
+ * so a later node reply of
+ * `{ transaction: null, tx_status.status: "rejected"|"unknown" }` is not hidden
+ * by the cached record (mempool/send cache or a committed reply after a reorg).
+ * Clients without a requestor keep using `getTransaction` only.
  */
 async function resolveCreatingTransaction(
   client: ccc.Client,
@@ -110,13 +112,14 @@ async function resolveCreatingTransaction(
     response &&
     (response.status === "sent" ||
       response.status === "pending" ||
-      response.status === "proposed")
+      response.status === "proposed" ||
+      response.status === "committed")
   ) {
-    const rechecked = await recheckCachedMempoolStatus(client, txHash, response);
+    const rechecked = await recheckCachedTxStatus(client, txHash, response);
     if (rechecked) {
       return rechecked;
     }
-    // No requestor, or raw == null: keep CCC-cached mempool/send status
+    // No requestor, or raw == null: keep CCC-cached status
   }
 
   if (!response) {
@@ -406,8 +409,9 @@ export function isValidOutputIndex(index: number): boolean {
  * Distinguishes non-CID cells from malformed CID Intentions:
  * - Output not locked by the configured CID lock → returns `null` (not an Intention)
  * - Invalid output index (non-integer, negative, or u32 overflow) → returns `null`
- * - Creating tx CCC-rejected / unknown (including rejected with a null body that CCC
- *   would otherwise surface as cached `"sent"`) → returns `null`
+ * - Creating tx CCC-rejected / unknown (including rejected/unknown with a null body
+ *   that CCC would otherwise surface as a cached `"sent"` / `"pending"` /
+ *   `"proposed"` / `"committed"` record) → returns `null`
  * - CID lock with malformed args → throws (recognized lock, invalid encoding)
  *
  * @param client - CCC Client instance
@@ -437,7 +441,7 @@ export async function getIntention(
     return decodeIntentionCell(client, liveCell, "live");
   }
 
-  // Not live — resolve creating-tx status (including rejected+null-body vs sent cache)
+  // Not live — resolve creating-tx status (including stale cache vs raw node status)
   const resolved = await resolveCreatingTransaction(client, txHash);
   if (resolved.outcome !== "present") {
     return null;
@@ -466,14 +470,23 @@ export async function getIntention(
     return decodeIntentionCell(client, cell, "pending");
   }
 
-  // Transaction is committed but cell not live -> check if actually spent
+  // Transaction is committed but the earlier getCellLive missed — the Intention may
+  // have committed during this lookup. Re-check liveness before spent/unknown.
   if (status === "committed") {
+    const nowLive = await client.getCellLive({ txHash, index }, true);
+    if (nowLive) {
+      if (!isCidIntentionLock(nowLive.cellOutput.lock, config)) {
+        return null;
+      }
+      return decodeIntentionCell(client, nowLive, "live");
+    }
+
     const cell = ccc.Cell.from({
       ...output,
       outPoint: { txHash, index },
     });
 
-    // getCellLive miss for committed tx could mean spent OR indexer lag
+    // Still not live → spent OR indexer lag
     // Verify by finding the spending transaction
     // If indexer/RPC fails, the error propagates to the caller
     const spendingInfo = await findSpendingTransaction(

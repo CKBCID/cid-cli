@@ -63,6 +63,13 @@ function withUserLockFeeCells(
       yield feeCell;
     }
   };
+  client.getCellLive = async (outPoint: { txHash: string; index: number | bigint }) => {
+    const index = Number(outPoint.index);
+    if (outPoint.txHash === feeCell.outPoint.txHash && index === Number(feeCell.outPoint.index)) {
+      return feeCell;
+    }
+    return undefined;
+  };
   return client;
 }
 

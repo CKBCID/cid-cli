@@ -174,32 +174,61 @@ function isPureCapacityCell(cell: ccc.Cell): boolean {
  * type script or lose application data, because fee completion only collects
  * empty-data capacity cells).
  */
+/**
+ * Confirm a pure-capacity User Lock candidate is still unspent via getCellLive.
+ * CCC `findCellsByLock` yields the client cache first, so a spent fee cell can
+ * otherwise be selected forever. RPC errors propagate.
+ */
+async function selectLivePureCapacityCell(
+  client: ccc.Client,
+  cell: ccc.Cell,
+): Promise<ccc.Cell | null> {
+  if (!isPureCapacityCell(cell)) {
+    return null;
+  }
+  const live = await client.getCellLive(cell.outPoint, true);
+  if (!live) {
+    return null;
+  }
+  const candidate = live.cellOutput?.lock ? live : cell;
+  if (!isPureCapacityCell(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
 async function ensureEmbeddedUserLockInput(
   tx: ccc.Transaction,
   client: ccc.Client,
   userLock: ccc.Script,
 ): Promise<void> {
   if (await transactionHasLockInput(tx, client, userLock)) {
-    // Confirm an existing match is pure capacity; typed/data User Lock inputs are not enough
+    // Confirm an existing match is pure capacity and still live
     const lockHash = userLock.hash();
     for (const input of tx.inputs) {
       const cell = await input.getCell(client);
-      if (cell.cellOutput.lock.hash() === lockHash && isPureCapacityCell(cell)) {
+      if (cell.cellOutput.lock.hash() !== lockHash) {
+        continue;
+      }
+      const live = await selectLivePureCapacityCell(client, cell);
+      if (live) {
         return;
       }
     }
-    // Only typed/data User Lock inputs present — keep looking for a pure-capacity cell
+    // Only typed/data/spent User Lock inputs present — keep looking
   }
 
-  // Only pure-capacity cells: reclaim fee path does not balance type scripts or preserve data
+  // Only live pure-capacity cells: reclaim fee path does not balance type scripts
+  // or preserve data, and must not select spent CCC-cache entries.
   for await (const cell of client.findCellsByLock(userLock, null, true)) {
-    if (!isPureCapacityCell(cell)) {
-      continue;
-    }
     if (tx.inputs.some((input) => input.previousOutput.eq(cell.outPoint))) {
       continue;
     }
-    tx.addInput(cell);
+    const live = await selectLivePureCapacityCell(client, cell);
+    if (!live) {
+      continue;
+    }
+    tx.addInput(live);
     return;
   }
 

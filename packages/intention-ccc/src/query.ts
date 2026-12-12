@@ -1,0 +1,461 @@
+import { ccc } from "@ckb-ccc/core";
+import { decodeCidArgs } from "@ckb-cid/intention";
+import type {
+  CidConfig,
+  IntentionCell,
+  IntentionStatus,
+  SettlementHop,
+} from "./types.js";
+import {
+  decodeXUdtAmount,
+  fromCkbScript,
+  isStandardXUdt,
+  TIMEOUT_BLOCKS,
+  toCccHex,
+} from "./utils.js";
+
+/**
+ * Find live Intention cells by Process type hash.
+ *
+ * @param client - CCC Client instance
+ * @param config - CID lock configuration
+ * @param processTypeHash - Process state cell TYPE_ID script hash (32 bytes hex)
+ * @param limit - Maximum number of cells to return (default: 100)
+ * @returns Array of decoded Intention cells
+ *
+ * @example
+ * ```typescript
+ * const intentions = await findIntentionsByProcess(client, config, processTypeHash);
+ * for (const intention of intentions) {
+ *   console.log(`Intention at ${intention.outPoint.txHash}#${intention.outPoint.index}`);
+ *   console.log(`Capacity: ${intention.capacity}, Status: ${intention.status}`);
+ * }
+ * ```
+ */
+export async function findIntentionsByProcess(
+  client: ccc.Client,
+  config: CidConfig,
+  processTypeHash: string,
+  limit = 100,
+): Promise<IntentionCell[]> {
+  const processTypeHashBytes = ccc.bytesFrom(toCccHex(processTypeHash));
+  if (processTypeHashBytes.length !== 32) {
+    throw new Error("processTypeHash must be 32 bytes");
+  }
+
+  // Search for cells with CID lock and args prefix matching process type hash
+  const intentionLock = ccc.Script.from({
+    codeHash: config.cidLock.codeHash,
+    hashType: config.cidLock.hashType,
+    args: ccc.hexFrom(processTypeHashBytes), // Prefix search
+  });
+
+  // Decode and collect valid cells until we have enough results
+  const decoded: IntentionCell[] = [];
+  for await (const cell of client.findCells(
+    {
+      script: intentionLock,
+      scriptType: "lock",
+      scriptSearchMode: "prefix", // Use prefix search, not exact
+      withData: true,
+    },
+    "asc",
+  )) {
+    try {
+      const intention = await decodeIntentionCell(client, cell, "live");
+      decoded.push(intention);
+      
+      // Stop once we have enough valid results
+      if (decoded.length >= limit) {
+        break;
+      }
+    } catch (error) {
+      // Skip malformed cells (invalid CID entry molecule encoding)
+      // For live cells, decodeIntentionCell only throws on malformed data, not network errors
+      // Network errors would propagate from the outer findCells iterator
+      continue;
+    }
+  }
+  return decoded;
+}
+
+/**
+ * Find live Intention cells by user lock (embedded in Intention args).
+ * This requires fetching all cells with the CID lock and filtering client-side.
+ *
+ * @param client - CCC Client instance
+ * @param config - CID lock configuration
+ * @param userLock - User lock script to match (refund destination)
+ * @param limit - Maximum number of matching results to return (default: 1000)
+ * @returns Array of decoded Intention cells belonging to the user
+ */
+export async function findIntentionsByUser(
+  client: ccc.Client,
+  config: CidConfig,
+  userLock: ccc.ScriptLike,
+  limit = 1000,
+): Promise<IntentionCell[]> {
+  const targetUserLock = ccc.Script.from(userLock);
+  const targetUserLockHash = targetUserLock.hash();
+
+  // Fetch all Intention cells (CID lock with any args)
+  const intentionLock = ccc.Script.from({
+    codeHash: config.cidLock.codeHash,
+    hashType: config.cidLock.hashType,
+    args: "0x", // Empty args for prefix search
+  });
+
+  const results: IntentionCell[] = [];
+  
+  // Continue scanning until we find enough matches (not just scan limit cells)
+  for await (const cell of client.findCells(
+    {
+      script: intentionLock,
+      scriptType: "lock",
+      scriptSearchMode: "prefix", // Prefix search to get all Intentions
+      withData: true,
+    },
+    "asc",
+  )) {
+    let decoded: IntentionCell;
+    let embeddedUserLock: ccc.Script;
+    try {
+      decoded = await decodeIntentionCell(client, cell, "live");
+      // fromCkbScript can throw on unsupported hashType - treat as malformed cell
+      embeddedUserLock = fromCkbScript(decoded.userLock);
+    } catch (error) {
+      // Skip malformed cells (invalid CID entry molecule encoding or unsupported hashType)
+      // For live cells, decodeIntentionCell only throws on malformed data, not network errors
+      // Network errors would propagate from the outer findCells iterator
+      continue;
+    }
+    
+    // Check if this Intention belongs to the target user
+    if (embeddedUserLock.hash() === targetUserLockHash) {
+      results.push(decoded);
+      
+      // Stop once we have enough results
+      if (results.length >= limit) {
+        break;
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Get a specific Intention cell by outpoint and decode it.
+ *
+ * @param client - CCC Client instance
+ * @param txHash - Transaction hash
+ * @param index - Output index
+ * @returns Decoded Intention cell with status, or null if not found
+ */
+export async function getIntention(
+  client: ccc.Client,
+  txHash: string,
+  index: number,
+): Promise<IntentionCell | null> {
+  // First try to get as live cell
+  const liveCell = await client.getCellLive({ txHash, index }, true);
+    if (liveCell) {
+      return decodeIntentionCell(client, liveCell, "live");
+    }
+
+    // Not live - check if creating transaction exists and its status
+    const txWithStatus = await client.getTransaction(txHash);
+    if (!txWithStatus) {
+      // Transaction doesn't exist
+      return null;
+    }
+
+    // Check if the output index exists
+    const output = txWithStatus.transaction.getOutput(index);
+    if (!output) {
+      return null;
+    }
+
+    // Check transaction status
+    const status = txWithStatus.status;
+    
+    // If transaction is sent, pending, or proposed, cell is pending (not yet committed)
+    // CCC waitTransaction treats "sent" like "pending"
+    if (status === "sent" || status === "pending" || status === "proposed") {
+      const cell = ccc.Cell.from({
+        ...output,
+        outPoint: { txHash, index },
+      });
+      return decodeIntentionCell(client, cell, "pending");
+    }
+
+    // Transaction is committed but cell not live -> check if actually spent
+    if (status === "committed") {
+      const cell = ccc.Cell.from({
+        ...output,
+        outPoint: { txHash, index },
+      });
+      
+      // getCellLive miss for committed tx could mean spent OR indexer lag
+      // Verify by finding the spending transaction
+      // If indexer/RPC fails, the error propagates to the caller
+      const spendingInfo = await findSpendingTransaction(
+        client,
+        ccc.OutPoint.from({ txHash: txHash as `0x${string}`, index: BigInt(index) }),
+        cell.cellOutput.lock,
+      );
+      
+      if (spendingInfo) {
+        // Found spending tx -> definitely spent
+        // Pass spendingInfo to avoid double lookup in decodeIntentionCell
+        return decodeIntentionCell(client, cell, "spent", spendingInfo);
+      } else {
+        // No spending tx found (empty result from successful lookup)
+        // Could be indexer lag or cell actually spent but indexer hasn't indexed yet
+        // Return "unknown" to distinguish from mempool pending (sent/pending/proposed)
+        // Note: indexer/RPC errors throw and are NOT mapped to "unknown"
+        return decodeIntentionCell(client, cell, "unknown");
+      }
+    }
+
+  // Unknown status or rejected
+  return null;
+}
+
+/**
+ * Decode an Intention cell from a CCC Cell.
+ * 
+ * @param client - CCC client
+ * @param cell - The Intention cell
+ * @param knownStatus - Known status (live/pending/spent/unknown)
+ * @param spendingInfo - Already-fetched spending transaction info (avoids double lookup)
+ */
+async function decodeIntentionCell(
+  client: ccc.Client,
+  cell: ccc.Cell,
+  knownStatus?: IntentionStatus,
+  spendingInfo?: { txHash: string; tx: ccc.Transaction } | null,
+): Promise<IntentionCell> {
+  const lockArgs = ccc.bytesFrom(cell.cellOutput.lock.args);
+  const decoded = decodeCidArgs(lockArgs);
+
+  const capacity = cell.cellOutput.capacity;
+  let xUdt: IntentionCell["xUdt"];
+
+  if (cell.cellOutput.type) {
+    const typeScript = cell.cellOutput.type;
+    if (isStandardXUdt(typeScript)) {
+      const dataBytes = ccc.bytesFrom(cell.outputData ?? "0x");
+      const amount = decodeXUdtAmount(dataBytes);
+      xUdt = {
+        typeScript,
+        amount,
+      };
+    }
+  }
+
+  // Determine status and settlement hop
+  let status: IntentionStatus = knownStatus ?? "live";
+  let settlementHop: SettlementHop | undefined;
+  let spentTxHash: string | undefined;
+
+  const outPoint = cell.outPoint;
+  if (outPoint && status === "spent") {
+    // Use provided spendingInfo if available, otherwise look it up
+    // (spendingInfo should always be provided when status is "spent" to avoid double lookup)
+    const spending = spendingInfo !== undefined
+      ? spendingInfo
+      : await findSpendingTransaction(client, outPoint, cell.cellOutput.lock);
+    
+    if (spending) {
+      spentTxHash = spending.txHash;
+      settlementHop = await classifySettlementHop(
+        client,
+        spending.tx,
+        decoded.entry.userLock,
+        decoded.processTypeHash,
+      );
+    } else {
+      settlementHop = "unknown";
+    }
+  }
+
+  return {
+    cell,
+    outPoint: outPoint
+      ? { txHash: outPoint.txHash, index: Number(outPoint.index) }
+      : { txHash: "", index: 0 },
+    processTypeHash: ccc.hexFrom(decoded.processTypeHash),
+    userLock: {
+      codeHash: ccc.hexFrom(decoded.entry.userLock.codeHash),
+      hashType: decoded.entry.userLock.hashType,
+      args: decoded.entry.userLock.args,
+    },
+    payload: decoded.entry.payload.data,
+    capacity,
+    xUdt,
+    status,
+    settlementHop,
+    spentTxHash,
+  };
+}
+
+/**
+ * Find the transaction that spent a given outpoint using CCC indexer.
+ * 
+ * @returns The spending transaction if found, null if not found (empty result)
+ * @throws Error if indexer/RPC lookup fails (network errors, etc.)
+ */
+export async function findSpendingTransaction(
+  client: ccc.Client,
+  outPoint: ccc.OutPoint,
+  intentionLock: ccc.Script,
+): Promise<{ txHash: string; tx: ccc.Transaction } | null> {
+  // Use CCC's findTransactions to search for txs that have this cell as input
+  // Search for transactions with the Intention lock in inputs
+  const iterator = client.findTransactions(
+    {
+      script: intentionLock,
+      scriptType: "lock",
+      scriptSearchMode: "exact",
+      filter: {
+        blockRange: ["0x0", "0xffffffffffffffff"],
+      },
+    },
+    "asc",
+  );
+
+  // Check each transaction to see if it spends our specific outpoint
+  for await (const txInfo of iterator) {
+    const txWithStatus = await client.getTransaction(txInfo.txHash);
+    if (txWithStatus) {
+      const tx = txWithStatus.transaction;
+      for (const input of tx.inputs) {
+        if (
+          input.previousOutput?.txHash === outPoint.txHash &&
+          Number(input.previousOutput?.index) === Number(outPoint.index)
+        ) {
+          return { txHash: txInfo.txHash, tx };
+        }
+      }
+    }
+  }
+
+  // Not found (empty result) - this is not an error
+  return null;
+}
+
+/**
+ * Classify the settlement hop from a spending transaction structure.
+ * Per protocol hop table:
+ * - digest_ok: Process Type ID in both inputs and outputs (matching pair)
+ * - digest_incompatible: No Process pair, refund to User Lock, User Lock absent from inputs
+ * - timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
+ * - unknown: Spending transaction structure matches none of the above patterns (fallback)
+ * 
+ * @throws Error if RPC lookup fails (network errors, etc.)
+ */
+export async function classifySettlementHop(
+  client: ccc.Client,
+  tx: ccc.Transaction,
+  userLock: { codeHash: Uint8Array | string; hashType: number; args: Uint8Array | string },
+  processTypeHash: Uint8Array,
+): Promise<SettlementHop> {
+  const userLockScript = fromCkbScript(userLock);
+  const userLockHash = userLockScript.hash();
+  const processTypeHashHex = ccc.hexFrom(processTypeHash);
+
+  // Fetch input cells to check locks and types
+  // Note: CCC's getCell throws on missing/unresolvable cells rather than returning null
+  let userLockInInputs = false;
+  let processInInputs = false;
+
+  for (const input of tx.inputs) {
+    // getCell throws on network errors or missing cells - let them propagate
+    const cell = await input.getCell(client);
+    
+    // Check if input has User Lock
+    if (cell.cellOutput.lock.hash() === userLockHash) {
+      userLockInInputs = true;
+    }
+    
+    // Check if input has Process state cell (TYPE_ID type script whose hash = processTypeHash)
+    // Per protocol: processTypeHash is the script hash of the Process TYPE_ID type script
+    if (cell.cellOutput.type) {
+      const typeScriptHash = cell.cellOutput.type.hash();
+      if (typeScriptHash === processTypeHashHex) {
+        processInInputs = true;
+      }
+    }
+  }
+
+  // Check outputs for User Lock refund and Process Type ID
+  let userLockInOutputs = false;
+  let processInOutputs = false;
+
+  for (const output of tx.outputs) {
+    if (output.lock.hash() === userLockHash) {
+      userLockInOutputs = true;
+    }
+    
+    if (output.type) {
+      const typeScriptHash = output.type.hash();
+      if (typeScriptHash === processTypeHashHex) {
+        processInOutputs = true;
+      }
+    }
+  }
+
+  // Classify per protocol hop table:
+  // 1. digest_ok: Process Type ID in BOTH inputs and outputs (matching pair)
+  const processMatched = processInInputs && processInOutputs;
+  if (processMatched) {
+    return "digest_ok";
+  }
+
+  // For non-digest_ok paths (refund or timeout), Process must NOT be paired
+  // Per root.rs: digest_ok requires Process in both; otherwise refund/timeout paths apply
+
+  // 2. digest_incompatible: No Process pair, refund to User Lock, User Lock ABSENT from inputs
+  if (!processMatched && userLockInOutputs && !userLockInInputs) {
+    return "digest_incompatible";
+  }
+
+  // 3. timeout_burn: User Lock in inputs, no Process pair, refund to User Lock
+  if (!processMatched && userLockInInputs && userLockInOutputs) {
+    return "timeout_burn";
+  }
+
+  return "unknown";
+}
+
+
+/**
+ * Check if an Intention has reached timeout (can be reclaimed via timeout_burn).
+ *
+ * @param client - CCC Client instance
+ * @param intentionCell - Decoded Intention cell
+ * @returns true if timeout reached, false if not yet reached or transaction not confirmed
+ * @throws Error if RPC lookup fails (network errors, etc.)
+ */
+export async function isTimeoutReached(
+  client: ccc.Client,
+  intentionCell: IntentionCell,
+): Promise<boolean> {
+  if (!intentionCell.outPoint.txHash) {
+    return false;
+  }
+
+  // Get the transaction that created the Intention
+  // RPC errors propagate to the caller
+  const txWithStatus = await client.getTransaction(intentionCell.outPoint.txHash);
+  if (!txWithStatus || !txWithStatus.blockNumber) {
+    return false; // Transaction not confirmed
+  }
+
+  const packHeight = txWithStatus.blockNumber;
+  const tipHeader = await client.getTipHeader();
+  const judgeHeight = tipHeader.number;
+
+  return judgeHeight - packHeight >= TIMEOUT_BLOCKS;
+}

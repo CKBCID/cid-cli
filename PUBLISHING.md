@@ -17,12 +17,12 @@ The packages have the following dependency chain:
 ```
 @ckb-cid/intention (no internal deps)
   ↓
-@ckb-cid/cli (depends on intention only)
-
-@ckb-cid/payload-blindbox (depends on intention, separate library)
+  ├─ @ckb-cid/cli (depends on intention only)
+  ├─ @ckb-cid/intention-ccc (depends on intention)
+  └─ @ckb-cid/payload-blindbox (depends on intention, separate library)
 ```
 
-The CLI is independent of any specific Process payload plugin. `@ckb-cid/payload-blindbox` is a separate library that users can install and use to encode blindbox payloads before passing them to the CLI.
+The CLI is independent of any specific Process payload plugin. `@ckb-cid/intention-ccc` is a CCC-based SDK for CID Intentions (browser + Node.js). `@ckb-cid/payload-blindbox` is a separate library that users can install and use to encode blindbox payloads before passing them to the CLI.
 
 ## Publishing from a Clean Build
 
@@ -62,6 +62,7 @@ After publishing, verify the packages on npm:
 
 ```bash
 npm view @ckb-cid/intention
+npm view @ckb-cid/intention-ccc
 npm view @ckb-cid/payload-blindbox
 npm view @ckb-cid/cli
 ```
@@ -79,7 +80,7 @@ Before publishing a new version:
 
 ### "Package not found" during publish
 
-Ensure you've published dependencies first. `pnpm publish -r` handles this automatically by publishing in dependency order (intention first, then cli and payload-blindbox in parallel).
+Ensure you've published dependencies first. `pnpm publish -r` handles this automatically by publishing in dependency order (intention first, then cli, intention-ccc, and payload-blindbox in parallel).
 
 ### "403 Forbidden" or "You must be logged in"
 

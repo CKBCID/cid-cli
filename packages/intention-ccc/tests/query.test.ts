@@ -1,0 +1,770 @@
+import { describe, expect, it } from "vitest";
+import { ccc } from "@ckb-ccc/core";
+import {
+  findIntentionsByProcess,
+  findIntentionsByUser,
+  getIntention,
+  isTimeoutReached,
+  classifySettlementHop,
+} from "../src/query.js";
+import type { CidConfig, IntentionCell } from "../src/types.js";
+
+// Mock config
+const mockConfig: CidConfig = {
+  cidLock: {
+    codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326",
+    hashType: "type",
+  },
+  cidLockDep: {
+    outPoint: {
+      txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+      index: 0,
+    },
+    depType: "code",
+  },
+};
+
+describe("findIntentionsByProcess search mode", () => {
+  it("uses prefix search mode", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells(key: any) {
+        // Verify that prefix search mode is used
+        expect(key.scriptSearchMode).toBe("prefix");
+        expect(key.scriptType).toBe("lock");
+        
+        // Return empty to end iteration
+        return;
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "42".repeat(32);
+    const result = await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 10);
+    
+    expect(result).toEqual([]);
+  });
+
+  it("respects limit parameter", async () => {
+    let cellCount = 0;
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        // Yield more cells than limit
+        for (let i = 0; i < 100; i++) {
+          cellCount++;
+          yield createMockCell(i);
+        }
+      },
+    } as unknown as ccc.Client;
+
+    const processTypeHash = "0x" + "42".repeat(32);
+    const limit = 5;
+    const result = await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, limit);
+    
+    // Should stop after limit cells
+    expect(result.length).toBeLessThanOrEqual(limit);
+  });
+});
+
+describe("findIntentionsByUser search mode", () => {
+  it("uses prefix search mode", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells(key: any) {
+        // Verify prefix search with empty args
+        expect(key.scriptSearchMode).toBe("prefix");
+        expect(key.script.args).toBe("0x");
+        return;
+      },
+    } as unknown as ccc.Client;
+
+    const userLock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+
+    const result = await findIntentionsByUser(mockClient, mockConfig, userLock, 10);
+    expect(result).toEqual([]);
+  });
+});
+
+describe("getIntention status detection", () => {
+  it("returns live Intention when cell is live", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([1, 2, 3]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive(outPoint: any, withData: boolean) {
+        return ccc.Cell.from({
+          outPoint,
+          cellOutput: {
+            capacity: 100_00000000n,
+            lock: ccc.Script.from({
+              codeHash: mockConfig.cidLock.codeHash,
+              hashType: mockConfig.cidLock.hashType,
+              args: ccc.hexFrom(lockArgsBytes),
+            }),
+          },
+          outputData: "0x",
+        });
+      },
+      async getTransaction() {
+        return { blockNumber: 1000n };
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, "0x" + "aa".repeat(32), 0);
+    
+    expect(result).not.toBeNull();
+    expect(result!.status).toBe("live");
+    expect(result!.payload).toEqual(payload);
+  });
+
+  it("returns pending Intention when transaction is pending", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([4, 5, 6]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "bb".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not live yet
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "pending", // Transaction is pending
+            transaction: mockTx,
+          };
+        }
+        return null;
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, txHash, 0);
+    
+    expect(result).not.toBeNull();
+    expect(result!.status).toBe("pending");
+    expect(result!.payload).toEqual(payload);
+  });
+
+  it("returns unknown when committed but no spending transaction found (indexer lag)", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([7, 8, 9]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "cc".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not live
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed", // Transaction is committed
+            transaction: mockTx,
+          };
+        }
+        return null;
+      },
+      async getCell() {
+        return null;
+      },
+      async *findTransactions() {
+        // Return empty - no spending transaction found
+        return;
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, txHash, 0);
+    
+    expect(result).not.toBeNull();
+    // Returns "unknown" when no spending tx found (could be indexer lag)
+    expect(result!.status).toBe("unknown");
+    expect(result!.payload).toEqual(payload);
+  });
+
+  it("throws error when indexer lookup fails (network error)", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([13, 14, 15]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "dd".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not live
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed", // Transaction is committed
+            transaction: mockTx,
+          };
+        }
+        return null;
+      },
+      async *findTransactions() {
+        // Simulate indexer error
+        throw new Error("Indexer connection failed");
+      },
+    } as unknown as ccc.Client;
+    
+    // Error should propagate, not return "unknown" or null
+    await expect(getIntention(mockClient, txHash, 0)).rejects.toThrow("Indexer connection failed");
+  });
+
+  it("throws error when cell has malformed CID args", async () => {
+    const txHash = "0x" + "ee".repeat(32);
+    
+    // Cell with CID lock but malformed args (not valid molecule encoding)
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: "0xdeadbeef", // Malformed args (not valid CID molecule)
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        // Return a proper ccc.Cell, not a wrapper
+        return ccc.Cell.from({
+          cellOutput: mockTx.outputs[0],
+          outputData: "0x",
+          outPoint: { txHash, index: 0n },
+        });
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed",
+            transaction: mockTx,
+            blockNumber: 1000n,
+          };
+        }
+        return null;
+      },
+    } as unknown as ccc.Client;
+    
+    // Error should propagate (malformed CID args), not return null
+    await expect(getIntention(mockClient, txHash, 0)).rejects.toThrow();
+  });
+
+  it("throws error when isTimeoutReached RPC fails", async () => {
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getTransaction() {
+        throw new Error("RPC connection failed");
+      },
+    } as unknown as ccc.Client;
+
+    // Error should propagate, not return false
+    await expect(isTimeoutReached(mockClient, mockIntention)).rejects.toThrow("RPC connection failed");
+  });
+
+  it("throws error when classifySettlementHop input cell lookup fails", async () => {
+    const txHash = "0x" + "bb".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      inputs: [
+        {
+          previousOutput: { txHash: "0x" + "11".repeat(32), index: 0n },
+          since: 0n,
+        },
+      ],
+      outputs: [],
+      outputsData: [],
+    });
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCell() {
+        throw new Error("Network error fetching cell");
+      },
+    } as unknown as ccc.Client;
+
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+
+    // Error should propagate, not return "unknown"
+    await expect(classifySettlementHop(mockClient, mockTx, userLock, processTypeHash))
+      .rejects.toThrow("Network error fetching cell");
+  });
+
+  it("skips cells with unsupported hashType in findIntentionsByUser", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    // Create a cell with unsupported hashType (3 is not supported)
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 3, // Unsupported
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    
+    const cidArgs = createCidArgs({
+      processTypeHash: new Uint8Array(32).fill(0x42),
+      userLock,
+      payloadData: new Uint8Array([1, 2, 3]),
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const mockCell = ccc.Cell.from({
+      cellOutput: {
+        capacity: 100_00000000n,
+        lock: ccc.Script.from({
+          codeHash: mockConfig.cidLock.codeHash,
+          hashType: mockConfig.cidLock.hashType,
+          args: ccc.hexFrom(lockArgsBytes),
+        }),
+      },
+      outputData: "0x",
+      outPoint: { txHash: "0x" + "aa".repeat(32), index: 0n },
+    });
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async *findCells() {
+        yield mockCell;
+      },
+    } as unknown as ccc.Client;
+
+    const targetUserLock = ccc.Script.from({
+      codeHash: ccc.hexFrom(userLock.codeHash),
+      hashType: "type",
+      args: ccc.hexFrom(userLock.args),
+    });
+
+    // Should skip the cell with unsupported hashType, not throw
+    const results = await findIntentionsByUser(mockClient, mockConfig, targetUserLock);
+    expect(results).toEqual([]);
+  });
+
+  it("returns null when transaction not found", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null;
+      },
+      async getTransaction() {
+        return null; // Transaction doesn't exist
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, "0x" + "dd".repeat(32), 0);
+    
+    expect(result).toBeNull();
+  });
+
+  it("returns null when output index is invalid", async () => {
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null;
+      },
+      async getTransaction() {
+        return {
+          status: "committed",
+          transaction: {
+            getOutput(index: number) {
+              return null; // Invalid index
+            },
+            outputs: [],
+            outputsData: [],
+          },
+        };
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, "0x" + "ee".repeat(32), 99);
+    
+    expect(result).toBeNull();
+  });
+
+  it("returns pending Intention when transaction status is sent", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x42);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xaa, 0xbb]),
+    };
+    const payload = new Uint8Array([10, 11, 12]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "ff".repeat(32);
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: ccc.hexFrom(lockArgsBytes),
+          }),
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not indexed yet
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "sent", // Just sent, not yet in pool
+            transaction: mockTx,
+          };
+        }
+        return null;
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, txHash, 0);
+    
+    expect(result).not.toBeNull();
+    expect(result!.status).toBe("pending");
+    expect(result!.payload).toEqual(payload);
+  });
+
+  it("returns spent Intention with settlement hop when spending transaction is found", async () => {
+    const { createCidArgs, encodeCidArgs } = await import("@ckb-cid/intention");
+    
+    const processTypeHash = new Uint8Array(32).fill(0x99);
+    const userLock = {
+      codeHash: new Uint8Array(32).fill(0x11),
+      hashType: 1 as const,
+      args: new Uint8Array([0xcc, 0xdd]),
+    };
+    const payload = new Uint8Array([20, 21, 22]);
+    
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock,
+      payloadData: payload,
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    
+    const txHash = "0x" + "aa".repeat(32);
+    const spendingTxHash = "0x" + "bb".repeat(32);
+    
+    const intentionLock = ccc.Script.from({
+      codeHash: mockConfig.cidLock.codeHash,
+      hashType: mockConfig.cidLock.hashType,
+      args: ccc.hexFrom(lockArgsBytes),
+    });
+    
+    const mockTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: intentionLock,
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    // Mock spending transaction (refund - no process pair)
+    const userLockScript = ccc.Script.from({
+      codeHash: ccc.hexFrom(userLock.codeHash),
+      hashType: "type",
+      args: ccc.hexFrom(userLock.args),
+    });
+    
+    const spendingTx = ccc.Transaction.from({
+      version: 0,
+      cellDeps: [],
+      headerDeps: [],
+      inputs: [
+        {
+          previousOutput: { txHash, index: 0n }, // Only the Intention cell as input
+          since: 0n,
+        },
+      ],
+      outputs: [
+        {
+          capacity: 100_00000000n,
+          lock: userLockScript, // Refund to user lock
+        },
+      ],
+      outputsData: ["0x"],
+      witnesses: [],
+    });
+    
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return null; // Not live (spent)
+      },
+      async getTransaction(hash: string) {
+        if (hash === txHash) {
+          return {
+            status: "committed",
+            transaction: mockTx,
+          };
+        } else if (hash === spendingTxHash) {
+          return {
+            status: "committed",
+            transaction: spendingTx,
+            blockNumber: 2000n,
+          };
+        }
+        return null;
+      },
+      async getCell(outPoint: any) {
+        // Return Intention cell from creating transaction (even though spent)
+        if (outPoint.txHash === txHash && Number(outPoint.index) === 0) {
+          return ccc.Cell.from({
+            outPoint,
+            cellOutput: {
+              capacity: 100_00000000n,
+              lock: intentionLock,
+            },
+            outputData: "0x",
+          });
+        }
+        // Return a mock cell for the user input (second input)
+        return ccc.Cell.from({
+          outPoint,
+          cellOutput: {
+            capacity: 50_00000000n,
+            lock: userLockScript,
+          },
+          outputData: "0x",
+        });
+      },
+      async *findTransactions(key: any) {
+        // Return spending transaction when searching for the Intention lock
+        if (key.script && key.scriptType === "lock" && key.scriptSearchMode === "exact") {
+          // Check if searching for the intention lock
+          const searchScript = ccc.Script.from(key.script);
+          if (searchScript.args === intentionLock.args) {
+            yield {
+              txHash: spendingTxHash,
+              blockNumber: 2000n,
+              txIndex: 1,
+              ioIndex: 0,
+              ioType: "input",
+            };
+          }
+        }
+      },
+    } as unknown as ccc.Client;
+    
+    const result = await getIntention(mockClient, txHash, 0);
+    
+    expect(result).not.toBeNull();
+    expect(result!.status).toBe("spent");
+    expect(result!.payload).toEqual(payload);
+    expect(result!.spentTxHash).toBe(spendingTxHash);
+    // Should be digest_incompatible (no process pair, refund to user)
+    expect(result!.settlementHop).toBe("digest_incompatible");
+  });
+});
+
+function createMockCell(index: number): ccc.Cell {
+  // Import needed to create valid CID args
+  const { createCidArgs, encodeCidArgs } = require("@ckb-cid/intention");
+  
+  const processTypeHash = new Uint8Array(32);
+  processTypeHash[31] = 0x42;
+  
+  const userLock = {
+    codeHash: new Uint8Array(32).fill(0x11),
+    hashType: 1 as const,
+    args: new Uint8Array([0xaa, 0xbb]),
+  };
+  
+  const payload = new Uint8Array([1, 2, 3, 4]);
+  
+  const cidArgs = createCidArgs({
+    processTypeHash,
+    userLock,
+    payloadData: payload,
+  });
+  
+  const lockArgsBytes = encodeCidArgs(cidArgs);
+  
+  return ccc.Cell.from({
+    outPoint: {
+      txHash: "0x" + index.toString(16).padStart(64, "0"),
+      index: 0,
+    },
+    cellOutput: {
+      capacity: 100_000_000_000n,
+      lock: ccc.Script.from({
+        codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326",
+        hashType: "type",
+        args: "0x" + Buffer.from(lockArgsBytes).toString("hex"),
+      }),
+    },
+    outputData: "0x",
+  });
+}

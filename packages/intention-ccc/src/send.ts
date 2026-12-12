@@ -43,6 +43,22 @@ async function buildValidatedIntentionOutput(
   intentionData: ccc.Hex;
   userLockScript: ccc.Script;
 }> {
+  // Fail closed before touching the signer for cheap, caller-controlled inputs.
+  if (intentionCapacity < 0n || intentionCapacity > (1n << 64n) - 1n) {
+    throw new RangeError(
+      "intentionCapacity must fit in an unsigned 64-bit integer",
+    );
+  }
+  if (!/^(?:0x)?[0-9a-f]{64}$/i.test(processTypeHash)) {
+    throw new Error("processTypeHash must be 32 bytes of hex");
+  }
+  const processTypeHashBytes = ccc.bytesFrom(toCccHex(processTypeHash));
+  if (processTypeHashBytes.every((byte) => byte === 0)) {
+    throw new Error(
+      "processTypeHash must not be all-zero; use the Process state TYPE_ID script hash",
+    );
+  }
+
   // 1. Build Intention lock args from the signer's user lock
   const userLockAddress = await signer.getRecommendedAddressObj();
   const userLockScript = userLockAddress.script;
@@ -58,11 +74,6 @@ async function buildValidatedIntentionOutput(
   }
 
   const userLock = toCkbScript(userLockScript);
-
-  const processTypeHashBytes = ccc.bytesFrom(toCccHex(processTypeHash));
-  if (processTypeHashBytes.length !== 32) {
-    throw new Error("processTypeHash must be 32 bytes");
-  }
 
   const cidArgs = createCidArgs({
     processTypeHash: processTypeHashBytes,
@@ -198,7 +209,8 @@ async function buildCompletedIntentionTx(
           lock: userLockScript,
           type: xUdtType,
         },
-        ccc.numLeToBytes(udtBalanceDiff, 16),
+        // Non-wrapping u128 encode (rejects values that would silently wrap).
+        encodeXUdtAmount(udtBalanceDiff),
       );
     }
   }

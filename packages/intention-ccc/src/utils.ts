@@ -13,9 +13,10 @@ export const DEFAULT_TESTNET_CID_LOCK: CidLockConfig = {
 
 /**
  * Convert hex string to CCC Hex type.
+ * Accepts a leading `0x` / `0X` or a bare hex payload.
  */
 export function toCccHex(hex: string): ccc.Hex {
-  return ccc.hexFrom(hex.startsWith("0x") ? hex : `0x${hex}`);
+  return ccc.hexFrom(/^0x/i.test(hex) ? hex : `0x${hex}`);
 }
 
 /**

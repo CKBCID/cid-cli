@@ -731,7 +731,7 @@ describe("findIntentionsByProcess search mode", () => {
     expect(liveChecks).toBe(1);
   });
 
-  it("returns an empty array when limit is <= 0", async () => {
+  it("returns an empty array when limit is 0 and rejects invalid limits", async () => {
     const cell = createMockCell(5);
     const mockClient = {
       addressPrefix: "ckt",
@@ -747,9 +747,9 @@ describe("findIntentionsByProcess search mode", () => {
     expect(
       await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, 0),
     ).toEqual([]);
-    expect(
-      await findIntentionsByProcess(mockClient, mockConfig, processTypeHash, -1),
-    ).toEqual([]);
+    await expect(
+      findIntentionsByProcess(mockClient, mockConfig, processTypeHash, -1),
+    ).rejects.toThrow(/nonnegative integer/);
 
     const userLock = ccc.Script.from({
       codeHash: "0x" + "11".repeat(32),
@@ -759,9 +759,9 @@ describe("findIntentionsByProcess search mode", () => {
     expect(await findIntentionsByUser(mockClient, mockConfig, userLock, 0)).toEqual(
       [],
     );
-    expect(await findIntentionsByUser(mockClient, mockConfig, userLock, -1)).toEqual(
-      [],
-    );
+    await expect(
+      findIntentionsByUser(mockClient, mockConfig, userLock, -1),
+    ).rejects.toThrow(/nonnegative integer/);
   });
 });
 

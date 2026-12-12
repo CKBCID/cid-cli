@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
 import { sendIntention } from "../src/send.js";
 import { reclaimTimeout } from "../src/timeout.js";
-import { XUDT_CODE_HASH } from "../src/utils.js";
+import { XUDT_CODE_HASH, fromCkbScript } from "../src/utils.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
+import { feeCell as makeFeeCell, intentionOnChain } from "./reclaim-fixture.js";
 
 const mockConfig: CidConfig = {
   cidLock: {
@@ -24,43 +25,25 @@ function withUserLockFeeCells(
   client: Record<string, unknown>,
   intention: IntentionCell,
 ): Record<string, unknown> {
-  const userLock = ccc.Script.from({
-    codeHash: intention.userLock.codeHash,
-    hashType: "type",
-    args: ccc.hexFrom(intention.userLock.args),
-  });
-  const feeCell = ccc.Cell.from({
-    outPoint: { txHash: "0x" + "55".repeat(32), index: 0 },
-    cellOutput: { capacity: 200_000_000_000n, lock: userLock },
-    outputData: "0x",
-  });
+  const userLock = fromCkbScript(intention.userLock);
+  const fee = makeFeeCell(intention, { txHash: "0x" + "55".repeat(32), index: 0 });
+  const onChain = intentionOnChain(mockConfig, intention);
   client.getCell = async (outPoint: { txHash: string; index: number | bigint }) => {
     const index = Number(outPoint.index);
     if (
       outPoint.txHash === intention.outPoint.txHash &&
       index === intention.outPoint.index
     ) {
-      return ccc.Cell.from({
-        outPoint: { txHash: outPoint.txHash, index },
-        cellOutput: {
-          capacity: intention.capacity,
-          lock: ccc.Script.from({
-            codeHash: mockConfig.cidLock.codeHash,
-            hashType: mockConfig.cidLock.hashType,
-            args: "0x" + "42".repeat(40),
-          }),
-        },
-        outputData: "0x",
-      });
+      return onChain;
     }
-    if (outPoint.txHash === feeCell.outPoint.txHash && index === Number(feeCell.outPoint.index)) {
-      return feeCell;
+    if (outPoint.txHash === fee.outPoint.txHash && index === Number(fee.outPoint.index)) {
+      return fee;
     }
     return null;
   };
   client.findCellsByLock = async function* (lock: ccc.ScriptLike) {
     if (ccc.Script.from(lock).hash() === userLock.hash()) {
-      yield feeCell;
+      yield fee;
     }
   };
   client.getCellLive = async (outPoint: { txHash: string; index: number | bigint }) => {
@@ -69,21 +52,10 @@ function withUserLockFeeCells(
       outPoint.txHash === intention.outPoint.txHash &&
       index === intention.outPoint.index
     ) {
-      return ccc.Cell.from({
-        outPoint: { txHash: outPoint.txHash, index },
-        cellOutput: {
-          capacity: intention.capacity,
-          lock: ccc.Script.from({
-            codeHash: mockConfig.cidLock.codeHash,
-            hashType: mockConfig.cidLock.hashType,
-            args: "0x" + "42".repeat(40),
-          }),
-        },
-        outputData: "0x",
-      });
+      return onChain;
     }
-    if (outPoint.txHash === feeCell.outPoint.txHash && index === Number(feeCell.outPoint.index)) {
-      return feeCell;
+    if (outPoint.txHash === fee.outPoint.txHash && index === Number(fee.outPoint.index)) {
+      return fee;
     }
     return undefined;
   };

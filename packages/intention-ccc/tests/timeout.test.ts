@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
+import { createCidArgs, encodeCidArgs } from "@ckb-cid/intention";
 import { reclaimTimeout, estimateTimeoutReclaimFee } from "../src/timeout.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
+import { encodeXUdtAmountRaw, fromCkbScript, toCkbScript } from "../src/utils.js";
 
 // Mock config
 const mockConfig: CidConfig = {
@@ -43,6 +45,14 @@ function makeUserLockCapacityCell(intention: IntentionCell): ccc.Cell {
 }
 
 function intentionCellFrom(intention: IntentionCell): ccc.Cell {
+  // Real CID args so reclaim live-redecode (decodeIntentionCell) succeeds.
+  const args = encodeCidArgs(
+    createCidArgs({
+      processTypeHash: ccc.bytesFrom(intention.processTypeHash),
+      userLock: toCkbScript(fromCkbScript(intention.userLock)),
+      payloadData: intention.payload,
+    }),
+  );
   return ccc.Cell.from({
     outPoint: {
       txHash: intention.outPoint.txHash,
@@ -53,12 +63,13 @@ function intentionCellFrom(intention: IntentionCell): ccc.Cell {
       lock: ccc.Script.from({
         codeHash: mockConfig.cidLock.codeHash,
         hashType: mockConfig.cidLock.hashType,
-        args: "0x" + "42".repeat(40),
+        args: ccc.hexFrom(args),
       }),
       type: intention.xUdt?.typeScript,
     },
     outputData: intention.xUdt
-      ? intention.cell?.outputData ?? "0x" + "00".repeat(16)
+      ? intention.cell?.outputData ??
+        ccc.hexFrom(encodeXUdtAmountRaw(intention.xUdt.amount))
       : "0x",
   });
 }

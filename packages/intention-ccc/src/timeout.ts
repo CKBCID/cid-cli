@@ -1,5 +1,6 @@
 import { ccc } from "@ckb-ccc/core";
 import { getCommittedCreatingConfirmation } from "./creatingTx.js";
+import { decodeIntentionCell, isCidIntentionLock } from "./query.js";
 import type {
   CidConfig,
   IntentionCell,
@@ -103,14 +104,20 @@ export async function reclaimTimeout(
     );
   }
 
-  // 2. Verify signer controls the User Lock
-  const userLock = await requireSignerControlsUserLock(signer, intentionCell);
-
-  // 3-6. Build timeout reclaim transaction
-  const tx = await buildTimeoutReclaimSkeleton(
+  // 2. Resolve the live Intention (capacity/assets/UL) and verify signer control.
+  // A stale/caller-constructed summary is not proof of ownership or refund shape.
+  const liveIntention = await requireLiveIntentionCell(
     client,
     config,
     intentionCell,
+  );
+  const userLock = await requireSignerControlsUserLock(signer, liveIntention);
+
+  // 3-6. Build timeout reclaim transaction from the live cell
+  const tx = await buildTimeoutReclaimSkeleton(
+    client,
+    config,
+    liveIntention,
     extraCellDeps,
   );
 
@@ -309,14 +316,15 @@ async function completeTimeoutReclaimFee(
 }
 
 /**
- * Confirm the Intention outpoint is still unspent before building a reclaim.
- * Stale IntentionCell values would otherwise produce a fee quote / broadcast
- * that the node rejects. RPC errors from getCellLive propagate.
+ * Confirm the Intention outpoint is still an unspent CID Intention for this
+ * deployment, and re-decode it so refund capacity/assets come from chain —
+ * not a stale caller-constructed summary. RPC errors from getCellLive propagate.
  */
-async function requireLiveIntentionOutPoint(
+async function requireLiveIntentionCell(
   client: ccc.Client,
+  config: CidConfig,
   intentionCell: IntentionCell,
-): Promise<void> {
+): Promise<IntentionCell> {
   const live = await client.getCellLive(
     {
       txHash: intentionCell.outPoint.txHash,
@@ -327,6 +335,19 @@ async function requireLiveIntentionOutPoint(
   if (!live) {
     throw new Error(INTENTION_NOT_LIVE_ERROR);
   }
+  if (!isCidIntentionLock(live.cellOutput.lock, config)) {
+    throw new Error(
+      "Outpoint is not a live Intention for the configured CID lock",
+    );
+  }
+  if (
+    live.outPoint &&
+    (live.outPoint.txHash !== intentionCell.outPoint.txHash ||
+      Number(live.outPoint.index) !== Number(intentionCell.outPoint.index))
+  ) {
+    throw new Error("Live Intention outpoint does not match the requested outpoint");
+  }
+  return decodeIntentionCell(client, live, "live");
 }
 
 /**
@@ -360,27 +381,33 @@ async function buildTimeoutReclaimSkeleton(
   intentionCell: IntentionCell,
   extraCellDeps?: ccc.CellDepLike[],
 ): Promise<ccc.Transaction> {
-  await requireLiveIntentionOutPoint(client, intentionCell);
+  // Re-resolve from chain even when the caller already passed a live summary —
+  // estimate/reclaim must not trust a stale capacity or asset payload.
+  const liveIntention = await requireLiveIntentionCell(
+    client,
+    config,
+    intentionCell,
+  );
 
-  const userLock = fromCkbScript(intentionCell.userLock);
+  const userLock = fromCkbScript(liveIntention.userLock);
 
   const tx = ccc.Transaction.from({
     inputs: [
       {
         previousOutput: {
-          txHash: intentionCell.outPoint.txHash,
-          index: intentionCell.outPoint.index,
+          txHash: liveIntention.outPoint.txHash,
+          index: liveIntention.outPoint.index,
         },
       },
     ],
     outputs: [
       {
         lock: userLock,
-        type: intentionCell.xUdt ? intentionCell.xUdt.typeScript : undefined,
-        capacity: intentionCell.capacity, // Exact refund
+        type: liveIntention.xUdt ? liveIntention.xUdt.typeScript : undefined,
+        capacity: liveIntention.capacity, // Exact refund from live cell
       },
     ],
-    outputsData: [refundOutputData(intentionCell)],
+    outputsData: [refundOutputData(liveIntention)],
   });
 
   // CID code cell dep
@@ -395,7 +422,7 @@ async function buildTimeoutReclaimSkeleton(
   );
 
   // xUDT dep if present
-  if (intentionCell.xUdt && isStandardXUdt(intentionCell.xUdt.typeScript)) {
+  if (liveIntention.xUdt && isStandardXUdt(liveIntention.xUdt.typeScript)) {
     await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
   }
 
@@ -436,12 +463,17 @@ export async function estimateTimeoutReclaimFee(
   extraCellDeps?: ccc.CellDepLike[],
 ): Promise<bigint> {
   const client = signer.client;
-  const userLock = await requireSignerControlsUserLock(signer, intentionCell);
+  const liveIntention = await requireLiveIntentionCell(
+    client,
+    config,
+    intentionCell,
+  );
+  const userLock = await requireSignerControlsUserLock(signer, liveIntention);
 
   const tx = await buildTimeoutReclaimSkeleton(
     client,
     config,
-    intentionCell,
+    liveIntention,
     extraCellDeps,
   );
 

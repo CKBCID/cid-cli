@@ -50,6 +50,7 @@ export {
   findIntentionsByProcess,
   findIntentionsByUser,
   getIntention,
+  decodeIntentionCell,
   isCidIntentionLock,
   isValidOutputIndex,
   isTimeoutReached,

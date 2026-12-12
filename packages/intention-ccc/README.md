@@ -207,11 +207,12 @@ if (intention.status === "unknown") {
 
 // Only live Intentions can be reclaimed
 if (intention.status === "live") {
-  // Check if timeout has been reached (10800 blocks ~ 36 hours)
+  // Check if the 10,800-block timeout has been reached
   const canReclaim = await isTimeoutReached(client, intention);
   if (canReclaim) {
     console.log("Timeout reached, reclaiming...");
-    
+
+    // Keep a live CKB fee input under the exact embedded User Lock.
     // For secp256k1 user lock (default)
     const result = await reclaimTimeout(signer, config, intention);
     

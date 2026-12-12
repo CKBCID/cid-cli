@@ -116,7 +116,10 @@ export async function findIntentionsByProcess(
   processTypeHash: string,
   limit = 100,
 ): Promise<IntentionCell[]> {
-  if (limit <= 0) {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new RangeError("limit must be a nonnegative integer");
+  }
+  if (limit === 0) {
     return [];
   }
 
@@ -191,7 +194,10 @@ export async function findIntentionsByUser(
   userLock: ccc.ScriptLike,
   limit = 1000,
 ): Promise<IntentionCell[]> {
-  if (limit <= 0) {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new RangeError("limit must be a nonnegative integer");
+  }
+  if (limit === 0) {
     return [];
   }
 
@@ -403,13 +409,17 @@ export async function getIntention(
 
 /**
  * Decode an Intention cell from a CCC Cell.
- * 
+ * Exported for reclaim live-redecode so refund capacity/assets come from chain.
+ *
+ * data2 embedded User Locks remain readable; only sendIntention rejects creating
+ * with data2. Zero xUDT amounts are accepted on read for reclaim round-trip.
+ *
  * @param client - CCC client
  * @param cell - The Intention cell
  * @param knownStatus - Known status (live/pending/spent/unknown)
  * @param spendingInfo - Already-fetched spending transaction info (avoids double lookup)
  */
-async function decodeIntentionCell(
+export async function decodeIntentionCell(
   client: ccc.Client,
   cell: ccc.Cell,
   knownStatus?: IntentionStatus,
@@ -423,17 +433,20 @@ async function decodeIntentionCell(
 
   const capacity = cell.cellOutput.capacity;
   let xUdt: IntentionCell["xUdt"];
+  const data = ccc.bytesFrom(cell.outputData ?? "0x");
+  const typeScript = cell.cellOutput.type;
 
-  if (cell.cellOutput.type) {
-    const typeScript = cell.cellOutput.type;
-    if (isStandardXUdt(typeScript)) {
-      const dataBytes = ccc.bytesFrom(cell.outputData ?? "0x");
-      const amount = decodeXUdtAmount(dataBytes);
-      xUdt = {
-        typeScript,
-        amount,
-      };
+  if (typeScript) {
+    if (!isStandardXUdt(typeScript)) {
+      throw new Error("Unsupported Intention asset type");
     }
+    const amount = decodeXUdtAmount(data);
+    xUdt = {
+      typeScript,
+      amount,
+    };
+  } else if (data.length !== 0) {
+    throw new Error("CKB Intention data must be empty");
   }
 
   // Determine status and settlement hop
@@ -515,6 +528,10 @@ export async function findSpendingTransaction(
 
   // Check each transaction to see if it spends our specific outpoint
   for await (const txInfo of iterator) {
+    // Indexer can yield lock matches as outputs; only input hits are spenders.
+    if (txInfo.isInput === false) {
+      continue;
+    }
     // Resolve status the same way as creating txs (raw re-check when cached)
     const resolved = await resolveCreatingTransaction(client, txInfo.txHash);
     if (resolved.outcome !== "present" || resolved.status !== "committed") {

@@ -20,9 +20,12 @@ import {
  * CCC's client cache marks outputs of a just-sent transaction as usable before
  * the tx is committed (and may keep them after rejection). Match `getIntention`
  * for collectable cells:
- * - `"sent"` / `"pending"` / `"proposed"` → `"pending"`
- * - `"committed"` (or no resolvable creating tx) → `"live"`
- * - `"rejected"` / other → `null` (skip; `getIntention` returns null)
+ * - CCC `"sent"` / `"pending"` / `"proposed"` → IntentionStatus `"pending"`
+ * - CCC `"committed"` (or no resolvable creating tx) → IntentionStatus `"live"`
+ * - CCC `"rejected"` / `"unknown"` / other → `null` (skip; `getIntention` returns null)
+ *
+ * Note: CCC creating-tx status `"unknown"` is not IntentionStatus `"unknown"`
+ * (the latter is only used by `getIntention` for committed + indexer-lag spend checks).
  *
  * RPC errors from `getTransaction` propagate.
  */
@@ -42,7 +45,7 @@ async function resolveDiscoveryStatus(
   if (status === "committed") {
     return "live";
   }
-  // Rejected (or any other non-collectable creating-tx status): not an Intention
+  // CCC "rejected" / "unknown" / other non-collectable creating-tx status
   return null;
 }
 
@@ -51,9 +54,10 @@ async function resolveDiscoveryStatus(
  *
  * Status is resolved the same way as `getIntention` for collectable cells:
  * recently sent (still uncommitted) Intentions from the CCC client cache are
- * reported as `"pending"`; committed collectable cells are `"live"`. Creating
- * transactions that are `"rejected"` (or otherwise non-collectable) are omitted,
- * matching `getIntention` returning null for those outpoints.
+ * reported as IntentionStatus `"pending"`; CCC-`committed` collectable cells
+ * are `"live"`. Creating transactions with CCC status `"rejected"`, `"unknown"`,
+ * or otherwise non-collectable are omitted, matching `getIntention` returning
+ * null for those outpoints.
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
@@ -126,8 +130,9 @@ export async function findIntentionsByProcess(
  * Find Intention cells by user lock (embedded in Intention args).
  * This requires fetching all cells with the CID lock and filtering client-side.
  *
- * Status matches `getIntention` for collectable cells (`"live"` or `"pending"`);
- * see `findIntentionsByProcess`.
+ * Status matches `getIntention` for collectable cells (IntentionStatus `"live"`
+ * or `"pending"`); non-collectable creating-tx CCC statuses are omitted — see
+ * `findIntentionsByProcess`.
  *
  * @param client - CCC Client instance
  * @param config - CID lock configuration
@@ -315,7 +320,7 @@ export async function getIntention(
     }
   }
 
-  // Unknown status or rejected
+  // CCC creating-tx status "rejected" / "unknown" / other non-collectable
   return null;
 }
 

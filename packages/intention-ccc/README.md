@@ -11,7 +11,7 @@ CCC-based SDK for CID (Common Intention Dispatch) Intention sending and receivin
 - ✅ **TypeScript**: Full type definitions included
 - ✅ **Independent**: No CLI dependencies, importable by any project
 
-**Requirements**: Query functions (`findIntentionsByProcess`, `findIntentionsByUser`, `getIntention`) and settlement status detection require a CKB RPC node with indexer support (e.g., CKB-Indexer or Mercury). The settlement classification uses `client.findTransactions` to detect spending transactions. Indexer/RPC failures will throw errors (callers should handle network errors); indexer lag (empty result from successful lookup) returns `"unknown"` status. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) resolves each cell's creating-tx status the same way as `getIntention` for collectable cells (`"live"` or `"pending"`), so Intentions still in the mempool / CCC client send cache are not mislabeled as live. Rejected creating transactions are skipped (consistent with `getIntention` → `null`).
+**Requirements**: Query functions (`findIntentionsByProcess`, `findIntentionsByUser`, `getIntention`) and settlement status detection require a CKB RPC node with indexer support (e.g., CKB-Indexer or Mercury). The settlement classification uses `client.findTransactions` to detect spending transactions. Indexer/RPC failures will throw errors (callers should handle network errors); indexer lag (empty result from successful lookup) returns IntentionStatus `"unknown"`. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) resolves each cell's creating-tx status the same way as `getIntention` for collectable cells (`"live"` or `"pending"`), so Intentions still in the mempool / CCC client send cache are not mislabeled as live. Creating transactions whose CCC status is `"rejected"`, `"unknown"`, or any other non-collectable value are skipped (consistent with `getIntention` → `null`).
 
 ## Installation
 
@@ -47,15 +47,15 @@ For mainnet or custom deployments, provide your own `cidLock` configuration with
 
 ## Intention Status Semantics
 
-The `getIntention` function returns an `IntentionCell` with a `status` field that indicates the Intention's lifecycle state. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) uses the same creating-tx rules for collectable cells and therefore returns `"live"` or `"pending"` (not `"spent"` / `"unknown"`, which require a per-outpoint live-cell miss). Rejected creating transactions are omitted from discovery results — the same cases where `getIntention` returns `null`.
+The `getIntention` function returns an `IntentionCell` with a `status` field that indicates the Intention's lifecycle state. Discovery (`findIntentionsByProcess` / `findIntentionsByUser`) uses the same creating-tx rules for collectable cells and therefore returns IntentionStatus `"live"` or `"pending"` (not IntentionStatus `"spent"` / `"unknown"`, which require a per-outpoint live-cell miss). Creating transactions with CCC status `"rejected"`, `"unknown"`, or any other non-collectable value are omitted from discovery — the same cases where `getIntention` returns `null`. (CCC's creating-tx status `"unknown"` is not IntentionStatus `"unknown"`.)
 
 | Status | Meaning | Conditions |
 |--------|---------|------------|
-| **`"live"`** | Intention is live and unspent | `getCellLive` returns the cell; or discovery finds a collectable cell whose creating tx is committed / unknown |
-| **`"pending"`** | Transaction is in mempool or not yet committed | Transaction status is `"sent"`, `"pending"`, or `"proposed"` (including CCC client send-cache cells surfaced by `findCells`) |
-| **`"spent"`** | Intention has been spent (settled or reclaimed) | Transaction is committed, cell not live, **and** spending transaction found via indexer (`getIntention` only) |
-| **`"unknown"`** | Spend status is uncertain | Transaction is committed, cell not live, **but** no spending transaction found (successful lookup with empty result = indexer lag) (`getIntention` only) |
-| **`null`** | Intention not found | Transaction doesn't exist, invalid output index (non-integer / u32 overflow), transaction rejected, or the output is not locked by the configured CID lock |
+| **`"live"`** | Intention is live and unspent | `getCellLive` returns the cell; or discovery finds a collectable cell whose creating tx is CCC-`committed`, or whose creating tx cannot be resolved via `getTransaction` |
+| **`"pending"`** | Transaction is in mempool or not yet committed | Creating-tx CCC status is `"sent"`, `"pending"`, or `"proposed"` (including CCC client send-cache cells surfaced by `findCells`) |
+| **`"spent"`** | Intention has been spent (settled or reclaimed) | Creating tx is CCC-`committed`, cell not live, **and** spending transaction found via indexer (`getIntention` only) |
+| **`"unknown"`** | Spend status is uncertain (IntentionStatus) | Creating tx is CCC-`committed`, cell not live, **but** no spending transaction found (successful lookup with empty result = indexer lag) (`getIntention` only). Not the same as CCC creating-tx status `"unknown"`. |
+| **`null`** | Intention not found | Transaction doesn't exist, invalid output index (non-integer / u32 overflow), creating-tx CCC status is `"rejected"` / `"unknown"` / other non-collectable, or the output is not locked by the configured CID lock |
 | **throws Error** | Lookup or decode failure | Indexer/RPC network error, or cell has the CID lock but malformed args (not a valid CID Intention) |
 
 **Key distinctions**:
@@ -253,9 +253,9 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 
 ### Query Functions
 
-- `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); rejected creating txs are omitted.
+- `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is IntentionStatus `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); creating txs with CCC status `"rejected"`, `"unknown"`, or other non-collectable values are omitted.
 - `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock (same status rules as `findIntentionsByProcess`).
-- `getIntention(client, config, txHash, index)`: Get a specific Intention cell. Returns `null` for non-CID locks, invalid output indexes, or rejected creating txs; throws on malformed CID args.
+- `getIntention(client, config, txHash, index)`: Get a specific Intention cell. Returns `null` for non-CID locks, invalid output indexes, or non-collectable creating-tx CCC statuses (`"rejected"`, `"unknown"`, etc.); throws on malformed CID args.
 - `isTimeoutReached(client, intentionCell)`: Check if timeout has been reached
 
 ### Timeout Functions

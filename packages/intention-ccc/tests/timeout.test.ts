@@ -1610,6 +1610,89 @@ describe("estimateTimeoutReclaimFee", () => {
     ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
   });
 
+  it("binds getter-returned prepareTransaction to the original signer for reclaim fees", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const userLock = userLockScriptFrom(intention);
+    const feeCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "a1".repeat(32), index: 0 },
+      cellOutput: { capacity: 10_000_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+
+    const baseClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getFeeRate() {
+          return 1000n;
+        },
+        async getKnownScript(script: ccc.KnownScript) {
+          if (script === ccc.KnownScript.Secp256k1Blake160) {
+            return { cellDeps: [dep("0x" + "71".repeat(32))] };
+          }
+          return { cellDeps: [] };
+        },
+        async getCellDeps(...infos: unknown[]) {
+          return infos
+            .flat()
+            .map((i) => ccc.CellDep.from((i as { cellDep: ccc.CellDepLike }).cellDep));
+        },
+        ...reclaimHeaderMocks(packHeight, judgeHeight),
+      },
+      intention,
+      { userLockCells: [feeCell] },
+    );
+
+    class SignerWithGetterPrepare {
+      #tag = "reclaim-getter";
+      constructor(public client: ccc.Client) {}
+      get prepareTransaction() {
+        return this.doPrepare;
+      }
+      async doPrepare(txLike: ccc.TransactionLike) {
+        expect(this.#tag).toBe("reclaim-getter");
+        const tx = ccc.Transaction.from(txLike);
+        await tx.addCellDepsOfKnownScripts(
+          this.client,
+          ccc.KnownScript.Secp256k1Blake160,
+        );
+        while (tx.witnesses.length < tx.inputs.length) tx.witnesses.push("0x");
+        const idx = await tx.findInputIndexByLock(userLock, this.client);
+        if (idx !== undefined) {
+          tx.setWitnessArgs(
+            idx,
+            ccc.WitnessArgs.from({ lock: ccc.hexFrom(new Uint8Array(65)) }),
+          );
+        }
+        return tx;
+      }
+      async getRecommendedAddressObj() {
+        return { script: userLock };
+      }
+      async getAddressObjs() {
+        return [{ script: userLock }];
+      }
+      async *findCells() {
+        yield feeCell;
+      }
+      async sendTransaction(_txLike: ccc.TransactionLike) {
+        return "0x" + "bb".repeat(32);
+      }
+    }
+
+    const signer = new SignerWithGetterPrepare(
+      baseClient as unknown as ccc.Client,
+    ) as unknown as ccc.Signer;
+
+    await expect(
+      estimateTimeoutReclaimFee(signer, mockConfig, intention, 1000n),
+    ).resolves.toBeGreaterThan(0n);
+    await expect(
+      reclaimTimeout(signer, mockConfig, intention, { feeRate: 1000n }),
+    ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
+  });
+
   it("works when the original signer's findCells / prepareTransaction are non-writable", async () => {
     // A Proxy that substitutes findCells throws on non-writable non-configurable
     // own data properties; the delegating wrapper must not.

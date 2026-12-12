@@ -177,9 +177,10 @@ async function buildCompletedIntentionTx(
     const xUdtType = ccc.Script.from(xUdt.typeScript);
     await tx.completeInputsByUdt(fundingSigner, xUdtType, 0n);
 
-    // CCC may collect more UDT cells than needed (e.g. max u128 + a small cell).
-    // Drop surplus UDT inputs so change fits in 16-byte little-endian encoding.
-    await trimUdtInputsForEncodableChange(tx, client, xUdtType);
+    // Refine CCC's UDT selection: aggregate inputs/change must fit u128 (xUDT
+    // script overflow checks), prefer CKB capacity, and consider other live
+    // same-type cells CCC stopped before collecting.
+    await selectUdtInputsForSendableTx(tx, client, fundingSigner, xUdtType);
 
     const inputsUdtBalance = await tx.getInputsUdtBalance(client, xUdtType);
     const outputsUdtBalance = tx.getOutputsUdtBalance(xUdtType);
@@ -203,76 +204,188 @@ async function buildCompletedIntentionTx(
   return tx;
 }
 
+type UdtCandidate = {
+  cell: ccc.Cell;
+  amount: bigint;
+  capacity: bigint;
+  key: string;
+};
+
+function udtOutPointKey(txHash: string, index: number | bigint): string {
+  return `${txHash}#${Number(index)}`;
+}
+
 /**
- * After `completeInputsByUdt`, drop surplus typed inputs when the change would
- * exceed u128 (`2^128 - 1`) and therefore fail `numLeToBytes(..., 16)`. Keep a
- * covering subset so remaining inputs still fund the Intention amount and the
- * resulting change fits. Prefer subsets that retain CKB capacity for the
- * Intention output and fees (drop the removable surplus with the least capacity
- * first) — do not prefer a larger token balance over capacity. If no such
- * subset exists, leave inputs unchanged so the subsequent encode throws the
- * overflow error.
+ * After `completeInputsByUdt`, choose a subset of live same-type xUDT cells that:
+ * - covers the Intention token amount
+ * - keeps the aggregate input sum (and therefore change) within u128 — the
+ *   production xUDT script rejects sums of `2^128`
+ * - prefers CKB capacity so Intention capacity / fees can be funded when no
+ *   plain CKB cells exist (also considers live cells CCC did not select)
+ *
+ * Spent cached cells are skipped via `fundingSigner.findCells`. If no valid
+ * subset exists, throws a clear error instead of building a script-rejected tx.
  */
-async function trimUdtInputsForEncodableChange(
+async function selectUdtInputsForSendableTx(
   tx: ccc.Transaction,
   client: ccc.Client,
+  fundingSigner: ccc.Signer,
   type: ccc.Script,
 ): Promise<void> {
   const needed = tx.getOutputsUdtBalance(type);
-  const udtInputs: { index: number; amount: bigint; capacity: bigint }[] = [];
-  for (let i = 0; i < tx.inputs.length; i++) {
-    const cell = await tx.inputs[i]!.getCell(client);
+  const byKey = new Map<string, UdtCandidate>();
+
+  for (const input of tx.inputs) {
+    const cell = await input.getCell(client);
     if (!cell.cellOutput.type?.eq(type)) {
       continue;
     }
-    udtInputs.push({
-      index: i,
+    const key = udtOutPointKey(
+      input.previousOutput.txHash,
+      input.previousOutput.index,
+    );
+    byKey.set(key, {
+      cell,
       amount: decodeXUdtAmount(ccc.bytesFrom(cell.outputData ?? "0x")),
       capacity: ccc.numFrom(cell.cellOutput.capacity),
+      key,
     });
   }
 
-  let sum = udtInputs.reduce((acc, u) => acc + u.amount, 0n);
-  if (sum < needed) {
-    return;
-  }
-  if (sum - needed <= XUDT_AMOUNT_MAX) {
-    return;
-  }
-
-  const remaining = [...udtInputs];
-  const dropIndexes: number[] = [];
-  while (sum - needed > XUDT_AMOUNT_MAX) {
-    const removable = remaining.filter((u) => sum - u.amount >= needed);
-    if (removable.length === 0) {
-      // Cannot cover `needed` with change <= u128 — leave for encode to fail
-      return;
+  // Include other live same-type cells the signer controls (CCC often stops
+  // after two covering inputs and never sees a later capacity-rich cell).
+  const scriptSize = type.occupiedSize;
+  for await (const cell of fundingSigner.findCells({
+    script: type,
+    scriptLenRange: [scriptSize, scriptSize + 1],
+    outputDataLenRange: [16, ccc.numFrom("0xffffffff")],
+  })) {
+    if (!cell.cellOutput.type?.eq(type)) {
+      continue;
     }
-    // Drop least CKB capacity first so the kept subset can still fund capacity
-    // and fees when no plain CKB cells are available. Tie-break by smaller token
-    // amount (prefer keeping a large covering cell when capacity is equal).
-    removable.sort((a, b) => {
-      if (a.capacity !== b.capacity) {
-        return a.capacity < b.capacity ? -1 : 1;
-      }
-      if (a.amount !== b.amount) {
-        return a.amount < b.amount ? -1 : 1;
-      }
-      return 0;
+    const key = udtOutPointKey(cell.outPoint.txHash, cell.outPoint.index);
+    if (byKey.has(key)) {
+      continue;
+    }
+    byKey.set(key, {
+      cell,
+      amount: decodeXUdtAmount(ccc.bytesFrom(cell.outputData ?? "0x")),
+      capacity: ccc.numFrom(cell.cellOutput.capacity),
+      key,
     });
-    const drop = removable[0]!;
-    dropIndexes.push(drop.index);
-    const idx = remaining.findIndex((u) => u.index === drop.index);
-    remaining.splice(idx, 1);
-    sum -= drop.amount;
   }
 
-  // Remove from highest index so earlier indexes stay valid; leave witnesses alone
-  // (fee path has not prepared witnesses yet; lock-group witness alignment is unchanged).
-  dropIndexes.sort((a, b) => b - a);
-  for (const i of dropIndexes) {
-    tx.inputs.splice(i, 1);
+  const candidates = [...byKey.values()];
+  if (candidates.length === 0) {
+    // No UDT inputs to refine (e.g. tests that stub completeInputsByUdt)
+    return;
   }
+  const chosen = pickBestUdtSubset(candidates, needed);
+  if (!chosen) {
+    throw new Error(
+      `Unable to select xUDT inputs that cover amount ${needed} while keeping ` +
+        `the aggregate input sum within u128 (2^128 - 1). The production xUDT ` +
+        `script rejects transactions whose input or output token totals overflow.`,
+    );
+  }
+
+  const stillNeeded = new Set(chosen.map((c) => c.key));
+  const nextInputs: ccc.CellInput[] = [];
+  for (const input of tx.inputs) {
+    const cell = await input.getCell(client);
+    if (!cell.cellOutput.type?.eq(type)) {
+      nextInputs.push(input);
+      continue;
+    }
+    const key = udtOutPointKey(
+      input.previousOutput.txHash,
+      input.previousOutput.index,
+    );
+    if (stillNeeded.has(key)) {
+      nextInputs.push(input);
+      stillNeeded.delete(key);
+    }
+    // Drop selected-but-not-chosen UDT inputs (leave witnesses alone — fee path
+    // has not prepared them yet; lock-group alignment stays as-is).
+  }
+
+  // Append newly chosen cells CCC had not selected
+  for (const c of chosen) {
+    if (!stillNeeded.has(c.key)) {
+      continue;
+    }
+    nextInputs.push(
+      ccc.CellInput.from({
+        previousOutput: c.cell.outPoint,
+      }),
+    );
+  }
+
+  tx.inputs.length = 0;
+  tx.inputs.push(...nextInputs);
+}
+
+/**
+ * Pick a covering subset with aggregate amount in `[needed, XUDT_AMOUNT_MAX]`,
+ * maximizing total CKB capacity. Tie-break: fewer cells, then larger token sum
+ * (prefer keeping a large covering cell when capacity is equal).
+ */
+function pickBestUdtSubset(
+  candidates: UdtCandidate[],
+  needed: bigint,
+): UdtCandidate[] | null {
+  const n = candidates.length;
+  if (n === 0) {
+    return null;
+  }
+  // Practical wallet UDT cell counts are small; cap enumeration for safety.
+  const limitN = Math.min(n, 20);
+  const pool = candidates.slice(0, limitN);
+
+  let bestMask = 0;
+  let bestCap = -1n;
+  let bestCount = Number.POSITIVE_INFINITY;
+  let bestAmount = -1n;
+  let found = false;
+
+  const limit = 1 << pool.length;
+  for (let mask = 1; mask < limit; mask++) {
+    let sum = 0n;
+    let cap = 0n;
+    let count = 0;
+    for (let i = 0; i < pool.length; i++) {
+      if ((mask & (1 << i)) === 0) {
+        continue;
+      }
+      sum += pool[i]!.amount;
+      if (sum > XUDT_AMOUNT_MAX) {
+        break;
+      }
+      cap += pool[i]!.capacity;
+      count++;
+    }
+    if (sum < needed || sum > XUDT_AMOUNT_MAX) {
+      continue;
+    }
+    // change = sum - needed is necessarily <= XUDT_AMOUNT_MAX when sum is.
+    if (
+      !found ||
+      cap > bestCap ||
+      (cap === bestCap && count < bestCount) ||
+      (cap === bestCap && count === bestCount && sum > bestAmount)
+    ) {
+      found = true;
+      bestMask = mask;
+      bestCap = cap;
+      bestCount = count;
+      bestAmount = sum;
+    }
+  }
+
+  if (!found) {
+    return null;
+  }
+  return pool.filter((_, i) => (bestMask & (1 << i)) !== 0);
 }
 
 /**

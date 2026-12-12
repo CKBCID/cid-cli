@@ -60,7 +60,11 @@ export function signerSkippingSpentCells(signer: ccc.Signer): ccc.Signer {
       ...args: Parameters<ccc.Signer["findCells"]>
     ): AsyncGenerator<ccc.Cell> {
       // Resolve findCells and client at call time (not adapter creation time)
-      for await (const cell of signer.findCells(...args)) {
+      const findCells = signer.findCells;
+      if (typeof findCells !== "function") {
+        return;
+      }
+      for await (const cell of findCells.apply(signer, args) as AsyncIterable<ccc.Cell>) {
         const live = await signer.client.getCellLive(cell.outPoint, true);
         if (!live) {
           continue;
@@ -94,7 +98,13 @@ export function signerSkippingSpentCells(signer: ccc.Signer): ccc.Signer {
           return (desc.value as (...a: unknown[]) => unknown).bind(signer);
         }
         if (desc.get) {
-          return desc.get.call(signer);
+          const value = desc.get.call(signer);
+          // Getters may return unbound methods; bind so CCC calls keep the
+          // original signer as `this` (private fields / receiver checks).
+          if (typeof value === "function") {
+            return (value as (...a: unknown[]) => unknown).bind(signer);
+          }
+          return value;
         }
         return desc.value;
       },

@@ -1,39 +1,103 @@
 import { ccc } from "@ckb-ccc/core";
 
+function propertyDescriptor(
+  obj: object,
+  name: string | symbol,
+): PropertyDescriptor | undefined {
+  let cur: object | null = obj;
+  while (cur) {
+    const desc = Object.getOwnPropertyDescriptor(cur, name);
+    if (desc) {
+      return desc;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return undefined;
+}
+
+/**
+ * Collect method / getter names from the signer instance and its prototype chain
+ * (excluding Object.prototype).
+ */
+function signerMemberNames(signer: object): Set<string | symbol> {
+  const names = new Set<string | symbol>();
+  let cur: object | null = signer;
+  while (cur && cur !== Object.prototype) {
+    for (const key of Reflect.ownKeys(cur)) {
+      if (key === "constructor") {
+        continue;
+      }
+      names.add(key);
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return names;
+}
+
 /**
  * CCC `completeInputsByCapacity` / `completeInputsByUdt` / `completeFeeBy`
  * collect via `signer.findCells`, which yields the client cache first and does
  * not check liveness. Skip spent cells so collection cannot add them.
  * RPC errors from `getCellLive` propagate.
  *
- * Uses `Reflect.get(target, prop, target)` so getters (including those that
- * read private fields on a Signer subclass) keep `this` bound to the real
- * signer, not the Proxy.
+ * Returns a plain delegating object (not a Proxy) so:
+ * - Non-writable / non-configurable own methods on the real signer never trip
+ *   Proxy invariant TypeErrors
+ * - Getters that read private fields keep `this` bound to the original signer
+ * - Signing / sending stays on the original signer (callers use it separately)
  */
 export function signerSkippingSpentCells(signer: ccc.Signer): ccc.Signer {
   const client = signer.client;
-  return new Proxy(signer, {
-    get(target, prop, _receiver) {
-      if (prop === "findCells") {
-        return async function* (
-          ...args: Parameters<ccc.Signer["findCells"]>
-        ): AsyncGenerator<ccc.Cell> {
-          for await (const cell of target.findCells(...args)) {
-            const live = await client.getCellLive(cell.outPoint, true);
-            if (!live) {
-              continue;
-            }
-            yield live.cellOutput?.lock ? live : cell;
-          }
-        };
+
+  const funding: Record<string | symbol, unknown> = {
+    async *findCells(
+      ...args: Parameters<ccc.Signer["findCells"]>
+    ): AsyncGenerator<ccc.Cell> {
+      for await (const cell of signer.findCells(...args)) {
+        const live = await client.getCellLive(cell.outPoint, true);
+        if (!live) {
+          continue;
+        }
+        yield live.cellOutput?.lock ? live : cell;
       }
-      const value = Reflect.get(target, prop, target);
-      if (typeof value === "function") {
-        return (value as (...a: unknown[]) => unknown).bind(target);
-      }
-      return value;
+    },
+  };
+
+  Object.defineProperty(funding, "client", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      return signer.client;
     },
   });
+
+  for (const name of signerMemberNames(signer)) {
+    if (name === "findCells" || name === "client") {
+      continue;
+    }
+    const desc = propertyDescriptor(signer, name);
+    if (!desc) {
+      continue;
+    }
+    if (typeof desc.value === "function") {
+      funding[name] = (desc.value as (...a: unknown[]) => unknown).bind(signer);
+    } else if (desc.get || desc.set) {
+      Object.defineProperty(funding, name, {
+        enumerable: true,
+        configurable: true,
+        get: desc.get ? () => desc.get!.call(signer) : undefined,
+        set: desc.set
+          ? (v: unknown) => {
+              desc.set!.call(signer, v);
+            }
+          : undefined,
+      });
+    } else if ("value" in desc) {
+      funding[name] = desc.value;
+    }
+  }
+
+  return funding as unknown as ccc.Signer;
 }
 
 /**

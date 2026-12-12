@@ -208,7 +208,11 @@ describe("Real transaction assembly", () => {
         {
           addressPrefix: "ckt",
           async getTransaction() {
-            return { blockNumber: packHeight };
+            return {
+              status: "committed",
+              transaction: ccc.Transaction.from({}),
+              blockNumber: packHeight,
+            };
           },
           async getTipHeader() {
             return { number: judgeHeight };
@@ -298,7 +302,11 @@ describe("Real transaction assembly", () => {
         {
           addressPrefix: "ckt",
           async getTransaction() {
-            return { blockNumber: packHeight };
+            return {
+              status: "committed",
+              transaction: ccc.Transaction.from({}),
+              blockNumber: packHeight,
+            };
           },
           async getTipHeader() {
             return { number: judgeHeight };
@@ -388,7 +396,11 @@ describe("Real transaction assembly", () => {
         {
           addressPrefix: "ckt",
           async getTransaction() {
-            return { blockNumber: packHeight };
+            return {
+              status: "committed",
+              transaction: ccc.Transaction.from({}),
+              blockNumber: packHeight,
+            };
           },
           async getTipHeader() {
             return { number: judgeHeight };

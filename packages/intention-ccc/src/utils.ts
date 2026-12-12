@@ -47,6 +47,25 @@ export function toCkbScript(script: ccc.ScriptLike): {
 }
 
 /**
+ * Embedded User Lock hash_type bytes accepted when decoding CID args.
+ * Molecule decode may leave an arbitrary byte; only these map to CKB script
+ * hash types. Byte 4 (`data2`) is valid on read; sendIntention still rejects it.
+ */
+export const VALID_EMBEDDED_USER_LOCK_HASH_TYPES = new Set([0, 1, 2, 4]);
+
+/**
+ * Throw if `hashType` is not a known embedded User Lock hash-type byte.
+ * Used so getIntention / discovery / reclaim agree on malformed CID args.
+ */
+export function assertValidEmbeddedUserLockHashType(hashType: number): void {
+  if (!VALID_EMBEDDED_USER_LOCK_HASH_TYPES.has(hashType)) {
+    throw new Error(
+      `Invalid embedded User Lock hash_type byte: ${hashType} (expected 0/1/2/4 for data/type/data1/data2)`,
+    );
+  }
+}
+
+/**
  * Convert intention package CkbScript to CCC Script.
  */
 export function fromCkbScript(script: {
@@ -57,7 +76,9 @@ export function fromCkbScript(script: {
   const codeHash =
     typeof script.codeHash === "string" ? script.codeHash : ccc.hexFrom(script.codeHash);
   const args = typeof script.args === "string" ? script.args : ccc.hexFrom(script.args);
-  
+
+  assertValidEmbeddedUserLockHashType(script.hashType);
+
   let hashType: "data" | "type" | "data1" | "data2";
   if (script.hashType === 0) {
     hashType = "data";
@@ -65,12 +86,11 @@ export function fromCkbScript(script: {
     hashType = "type";
   } else if (script.hashType === 2) {
     hashType = "data1";
-  } else if (script.hashType === 4) {
-    hashType = "data2";
   } else {
-    throw new Error(`Unknown hashType: ${script.hashType}`);
+    // 4 — validated above
+    hashType = "data2";
   }
-  
+
   return ccc.Script.from({
     codeHash,
     hashType,

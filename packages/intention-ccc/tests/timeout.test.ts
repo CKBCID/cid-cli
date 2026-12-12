@@ -246,6 +246,8 @@ describe("reclaimTimeout header deps", () => {
       addressPrefix: "ckt",
       async getTransaction() {
         return {
+          status: "committed",
+          transaction: ccc.Transaction.from({}),
           blockNumber: packHeight,
         };
       },
@@ -1314,7 +1316,7 @@ describe("estimateTimeoutReclaimFee", () => {
       async getTransaction() {
         return {
           transaction: ccc.Transaction.from({}),
-          status: "committed",
+          status: "committed" as const,
           blockNumber: packHeight,
         };
       },
@@ -1502,9 +1504,7 @@ describe("estimateTimeoutReclaimFee", () => {
     expect(estimate).toBe(await builtTx!.getFee(client));
   });
 
-  it("keeps private-field getters working on a custom Signer subclass through the live-cell Proxy", async () => {
-    // signerSkippingSpentCells must Reflect.get(..., target) so #private getters
-    // are not invoked with the Proxy as this.
+  it("keeps private-field getters working on a custom Signer through the live-cell wrapper", async () => {
     const packHeight = 1000n;
     const judgeHeight = 12000n;
     const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
@@ -1574,8 +1574,7 @@ describe("estimateTimeoutReclaimFee", () => {
         }
         return tx;
       }
-      async sendTransaction(txLike: ccc.TransactionLike) {
-        // Touch private-field getter after Proxy wrap during reclaim
+      async sendTransaction(_txLike: ccc.TransactionLike) {
         expect(this.label).toBe("custom-ckb");
         return "0x" + "bb".repeat(32);
       }
@@ -1592,6 +1591,133 @@ describe("estimateTimeoutReclaimFee", () => {
     await expect(
       reclaimTimeout(signer, mockConfig, intention, { feeRate: 1000n }),
     ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
+  });
+
+  it("works when the original signer's findCells / prepareTransaction are non-writable", async () => {
+    // A Proxy that substitutes findCells throws on non-writable non-configurable
+    // own data properties; the delegating wrapper must not.
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const userLock = userLockScriptFrom(intention);
+    const feeCell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "a2".repeat(32), index: 0 },
+      cellOutput: { capacity: 10_000_000_000_000n, lock: userLock },
+      outputData: "0x",
+    });
+
+    const baseClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getFeeRate() {
+          return 1000n;
+        },
+        async getKnownScript(script: ccc.KnownScript) {
+          if (script === ccc.KnownScript.Secp256k1Blake160) {
+            return { cellDeps: [dep("0x" + "71".repeat(32))] };
+          }
+          return { cellDeps: [] };
+        },
+        async getCellDeps(...infos: unknown[]) {
+          return infos
+            .flat()
+            .map((i) => ccc.CellDep.from((i as { cellDep: ccc.CellDepLike }).cellDep));
+        },
+        ...reclaimHeaderMocks(packHeight, judgeHeight),
+      },
+      intention,
+      { userLockCells: [feeCell] },
+    );
+
+    const signer = {
+      client: baseClient as unknown as ccc.Client,
+      async getRecommendedAddressObj() {
+        return { script: userLock };
+      },
+      async getAddressObjs() {
+        return [{ script: userLock }];
+      },
+      async *findCells() {
+        yield feeCell;
+      },
+      async prepareTransaction(txLike: ccc.TransactionLike) {
+        const tx = ccc.Transaction.from(txLike);
+        await tx.addCellDepsOfKnownScripts(
+          this.client,
+          ccc.KnownScript.Secp256k1Blake160,
+        );
+        while (tx.witnesses.length < tx.inputs.length) tx.witnesses.push("0x");
+        const idx = await tx.findInputIndexByLock(userLock, this.client);
+        if (idx !== undefined) {
+          tx.setWitnessArgs(
+            idx,
+            ccc.WitnessArgs.from({ lock: ccc.hexFrom(new Uint8Array(65)) }),
+          );
+        }
+        return tx;
+      },
+      async sendTransaction() {
+        return "0x" + "bb".repeat(32);
+      },
+    };
+
+    for (const key of ["findCells", "prepareTransaction", "getRecommendedAddressObj"] as const) {
+      Object.defineProperty(signer, key, {
+        value: signer[key],
+        writable: false,
+        configurable: false,
+        enumerable: true,
+      });
+    }
+
+    const frozenSigner = signer as unknown as ccc.Signer;
+
+    await expect(
+      estimateTimeoutReclaimFee(frozenSigner, mockConfig, intention, 1000n),
+    ).resolves.toBeGreaterThan(0n);
+    await expect(
+      reclaimTimeout(frozenSigner, mockConfig, intention, { feeRate: 1000n }),
+    ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
+  });
+
+  it("fails reclaimTimeout when cached committed creating tx is raw unknown", async () => {
+    const intention = makeIntention({ userLockArgs: new Uint8Array(20) });
+    const userLock = userLockScriptFrom(intention);
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        requestor: {
+          async request() {
+            return {
+              transaction: null,
+              tx_status: { status: "unknown" },
+            };
+          },
+        },
+        async getTransaction() {
+          return {
+            status: "committed",
+            transaction: ccc.Transaction.from({}),
+            blockNumber: 1000n,
+          };
+        },
+        async getTipHeader() {
+          return { number: 20_000n, hash: "0x" + "ff".repeat(32) };
+        },
+      },
+      intention,
+    ) as unknown as ccc.Client;
+
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return { script: userLock };
+      },
+    } as unknown as ccc.Signer;
+
+    await expect(
+      reclaimTimeout(mockSigner, mockConfig, intention),
+    ).rejects.toThrow(/not committed/i);
   });
 
   it("propagates getCellLive RPC errors when selecting a fee input", async () => {

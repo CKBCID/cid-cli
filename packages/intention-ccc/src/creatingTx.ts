@@ -1,0 +1,181 @@
+import { ccc } from "@ckb-ccc/core";
+
+/**
+ * Public JSON-RPC requestor when `client` is a CCC `ClientJsonRpc` (or a test
+ * double exposing the same `requestor.request` surface). Used to read raw
+ * `get_transaction` replies — CCC's transformer drops rejected/unknown txs with
+ * a null body and `getTransaction` then falls back to a cached record.
+ */
+function getPublicJsonRpcRequestor(
+  client: ccc.Client,
+): { request: (method: string, params: unknown[]) => Promise<unknown> } | undefined {
+  const requestor = (client as ccc.ClientJsonRpc).requestor;
+  if (requestor && typeof requestor.request === "function") {
+    return requestor;
+  }
+  return undefined;
+}
+
+export type CreatingTxResolution =
+  | { outcome: "absent" }
+  | { outcome: "non_collectable" }
+  | {
+      outcome: "present";
+      status: "sent" | "pending" | "proposed" | "committed";
+      response: ccc.ClientTransactionResponse;
+      /**
+       * Confirmation height when status is `"committed"`. Prefer the raw node's
+       * `tx_status.block_number` after re-check so pack-header deps match the
+       * current chain, not a stale cached height.
+       */
+      packHeight?: bigint;
+    };
+
+type RawTxStatusReply =
+  | {
+      transaction: unknown | null;
+      tx_status?: {
+        status?: string;
+        block_number?: string | number | bigint;
+      };
+    }
+  | null
+  | undefined;
+
+function packHeightFromRaw(raw: RawTxStatusReply): bigint | undefined {
+  const bn = raw?.tx_status?.block_number;
+  if (bn === undefined || bn === null) {
+    return undefined;
+  }
+  return ccc.numFrom(bn);
+}
+
+function packHeightFromResponse(
+  response: ccc.ClientTransactionResponse,
+): bigint | undefined {
+  if (response.blockNumber === undefined || response.blockNumber === null) {
+    return undefined;
+  }
+  return ccc.numFrom(response.blockNumber);
+}
+
+/**
+ * Re-check node status when CCC may be serving a stale cached record
+ * (`sent` / `pending` / `proposed` / `committed`). Trusts the raw reply only —
+ * no third `getTransactionNoCache` lookup.
+ */
+async function recheckCachedTxStatus(
+  client: ccc.Client,
+  txHash: string,
+  cached: ccc.ClientTransactionResponse,
+): Promise<CreatingTxResolution | null> {
+  const requestor = getPublicJsonRpcRequestor(client);
+  if (!requestor) {
+    return null;
+  }
+
+  const raw = (await requestor.request("get_transaction", [
+    ccc.hexFrom(txHash),
+  ])) as RawTxStatusReply;
+
+  if (raw == null) {
+    // No structured reply — keep the CCC-cached status
+    return null;
+  }
+
+  const rawStatus = raw.tx_status?.status;
+  if (rawStatus === "rejected" || rawStatus === "unknown") {
+    return { outcome: "non_collectable" };
+  }
+  if (
+    rawStatus === "pending" ||
+    rawStatus === "proposed" ||
+    rawStatus === "committed"
+  ) {
+    // Trust raw status; keep cached body (creating-tx outputs are immutable).
+    // Pack height comes from the raw confirmation when present.
+    return {
+      outcome: "present",
+      status: rawStatus,
+      response: cached,
+      packHeight:
+        rawStatus === "committed"
+          ? (packHeightFromRaw(raw) ?? packHeightFromResponse(cached))
+          : undefined,
+    };
+  }
+  if (rawStatus === "sent") {
+    return { outcome: "present", status: "sent", response: cached };
+  }
+  // Unrecognized raw status — treat as non-collectable
+  return { outcome: "non_collectable" };
+}
+
+/**
+ * Resolve the creating transaction for an Intention outpoint.
+ *
+ * When CCC reports `"sent"`, `"pending"`, `"proposed"`, or `"committed"`,
+ * re-check via the public `client.requestor.request("get_transaction", …)` path
+ * so a later node reply of
+ * `{ transaction: null, tx_status.status: "rejected"|"unknown" }` is not hidden
+ * by the cached record. Clients without a requestor keep using `getTransaction` only.
+ */
+export async function resolveCreatingTransaction(
+  client: ccc.Client,
+  txHash: string,
+): Promise<CreatingTxResolution> {
+  const response = await client.getTransaction(txHash);
+
+  if (
+    response &&
+    (response.status === "sent" ||
+      response.status === "pending" ||
+      response.status === "proposed" ||
+      response.status === "committed")
+  ) {
+    const rechecked = await recheckCachedTxStatus(client, txHash, response);
+    if (rechecked) {
+      return rechecked;
+    }
+    // No requestor, or raw == null: keep CCC-cached status
+  }
+
+  if (!response) {
+    return { outcome: "absent" };
+  }
+  if (
+    response.status === "sent" ||
+    response.status === "pending" ||
+    response.status === "proposed" ||
+    response.status === "committed"
+  ) {
+    return {
+      outcome: "present",
+      status: response.status,
+      response,
+      packHeight:
+        response.status === "committed"
+          ? packHeightFromResponse(response)
+          : undefined,
+    };
+  }
+  // CCC "rejected" / "unknown" / other (including rejected with a retained body)
+  return { outcome: "non_collectable" };
+}
+
+/**
+ * Pack height of a creating transaction that is still `"committed"` after the
+ * same raw re-check used by `getIntention`. Returns `null` when the tx is not
+ * committed (including cached-committed + raw unknown/rejected after a reorg)
+ * or when no confirmation height is available. RPC errors propagate.
+ */
+export async function getCommittedCreatingPackHeight(
+  client: ccc.Client,
+  txHash: string,
+): Promise<bigint | null> {
+  const resolved = await resolveCreatingTransaction(client, txHash);
+  if (resolved.outcome !== "present" || resolved.status !== "committed") {
+    return null;
+  }
+  return resolved.packHeight ?? null;
+}

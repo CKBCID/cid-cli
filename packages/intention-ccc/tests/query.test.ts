@@ -1158,6 +1158,216 @@ describe("getIntention status detection", () => {
     await expect(isTimeoutReached(mockClient, mockIntention)).rejects.toThrow("RPC connection failed");
   });
 
+  it("returns false for isTimeoutReached when cached committed is raw unknown after reorg", async () => {
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "d1".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      requestor: {
+        async request() {
+          return {
+            transaction: null,
+            tx_status: { status: "unknown" },
+          };
+        },
+      },
+      async getTransaction() {
+        return {
+          status: "committed",
+          transaction: ccc.Transaction.from({}),
+          blockNumber: 1000n,
+        };
+      },
+      async getTipHeader() {
+        return { number: 20_000n };
+      },
+    } as unknown as ccc.Client;
+
+    expect(await isTimeoutReached(mockClient, mockIntention)).toBe(false);
+  });
+
+  it("uses raw block_number for isTimeoutReached pack height when still committed", async () => {
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "d2".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      requestor: {
+        async request() {
+          return {
+            transaction: { version: "0x0" },
+            tx_status: { status: "committed", block_number: "0x2ee0" }, // 12000
+          };
+        },
+      },
+      async getTransaction() {
+        return {
+          status: "committed",
+          transaction: ccc.Transaction.from({}),
+          blockNumber: 1000n, // stale cached height
+        };
+      },
+      async getTipHeader() {
+        return { number: 12_000n + 10_800n };
+      },
+    } as unknown as ccc.Client;
+
+    // With raw pack=12000 and tip=22800, timeout is exactly reached
+    expect(await isTimeoutReached(mockClient, mockIntention)).toBe(true);
+  });
+
+  it.each([255, 3] as const)(
+    "treats embedded User Lock hash_type byte %s as malformed CID args",
+    async (badHashType) => {
+      const processTypeHash = new Uint8Array(32);
+      processTypeHash[31] = 0x42;
+      const cidArgs = createCidArgs({
+        processTypeHash,
+        userLock: {
+          codeHash: new Uint8Array(32).fill(0x11),
+          hashType: 1,
+          args: new Uint8Array([0xaa, 0xbb]),
+        },
+        payloadData: new Uint8Array([1, 2, 3, 4]),
+      });
+      cidArgs.entry.userLock.hashType = badHashType as 0 | 1 | 2 | 4;
+      const lockArgsBytes = encodeCidArgs(cidArgs);
+      const cell = ccc.Cell.from({
+        outPoint: {
+          txHash: "0x" + badHashType.toString(16).padStart(64, "0"),
+          index: 0,
+        },
+        cellOutput: {
+          capacity: 100_000_000_000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: "0x" + Buffer.from(lockArgsBytes).toString("hex"),
+          }),
+        },
+        outputData: "0x",
+      });
+
+      const mockClient = {
+        addressPrefix: "ckt",
+        async getCellLive() {
+          return cell;
+        },
+        async *findCells() {
+          yield cell;
+        },
+        async getTransaction() {
+          return {
+            status: "committed",
+            transaction: ccc.Transaction.from({
+              outputs: [
+                {
+                  lock: cell.cellOutput.lock,
+                  capacity: cell.cellOutput.capacity,
+                },
+              ],
+              outputsData: ["0x"],
+            }),
+            blockNumber: 1000n,
+          };
+        },
+      } as unknown as ccc.Client;
+
+      await expect(
+        getIntention(mockClient, mockConfig, cell.outPoint.txHash, 0),
+      ).rejects.toThrow(/hash_type byte/i);
+
+      expect(
+        await findIntentionsByProcess(
+          mockClient,
+          mockConfig,
+          "0x" + "00".repeat(31) + "42",
+          10,
+        ),
+      ).toEqual([]);
+
+      expect(
+        await findIntentionsByUser(
+          mockClient,
+          mockConfig,
+          ccc.Script.from({
+            codeHash: "0x" + "11".repeat(32),
+            hashType: "type",
+            args: "0xaabb",
+          }),
+          10,
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("still decodes embedded User Lock hash_type data2 (byte 4) on read", async () => {
+    const processTypeHash = new Uint8Array(32);
+    processTypeHash[31] = 0x42;
+    const cidArgs = createCidArgs({
+      processTypeHash,
+      userLock: {
+        codeHash: new Uint8Array(32).fill(0x11),
+        hashType: 4,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payloadData: new Uint8Array([1, 2, 3, 4]),
+    });
+    const lockArgsBytes = encodeCidArgs(cidArgs);
+    const cell = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "d4".repeat(32), index: 0 },
+      cellOutput: {
+        capacity: 100_000_000_000n,
+        lock: ccc.Script.from({
+          codeHash: mockConfig.cidLock.codeHash,
+          hashType: mockConfig.cidLock.hashType,
+          args: "0x" + Buffer.from(lockArgsBytes).toString("hex"),
+        }),
+      },
+      outputData: "0x",
+    });
+
+    const mockClient = {
+      addressPrefix: "ckt",
+      async getCellLive() {
+        return cell;
+      },
+    } as unknown as ccc.Client;
+
+    const intention = await getIntention(mockClient, mockConfig, cell.outPoint.txHash, 0);
+    expect(intention).not.toBeNull();
+    expect(intention!.userLock.hashType).toBe(4);
+  });
+
   it("throws error when classifySettlementHop input cell lookup fails", async () => {
     const txHash = "0x" + "bb".repeat(32);
     const mockTx = ccc.Transaction.from({

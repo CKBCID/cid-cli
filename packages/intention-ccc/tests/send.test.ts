@@ -1017,4 +1017,27 @@ describe("estimateIntentionCost adaptive collection", () => {
       estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n),
     ).rejects.toThrow(/RPC get_live_cell failed during send/);
   });
+
+  it("works when the original signer's findCells / prepareTransaction are non-writable", async () => {
+    const { signer } = createFundingSigner({});
+    for (const key of ["findCells", "prepareTransaction", "getRecommendedAddressObj"] as const) {
+      Object.defineProperty(signer, key, {
+        value: (signer as Record<string, unknown>)[key],
+        writable: false,
+        configurable: false,
+        enumerable: true,
+      });
+    }
+
+    await expect(
+      estimateIntentionCost(signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n),
+    ).resolves.toBeGreaterThan(capacity);
+
+    await expect(
+      sendIntention(signer, mockConfig, processTypeHash, payload, capacity, undefined, 1000n),
+    ).resolves.toMatchObject({
+      txHash: expect.stringMatching(/^0x/),
+      intentionOutPoint: { index: 0 },
+    });
+  });
 });

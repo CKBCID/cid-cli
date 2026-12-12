@@ -51,17 +51,17 @@ The `getIntention` function returns an `IntentionCell` with a `status` field tha
 
 | Status | Meaning | Conditions |
 |--------|---------|------------|
-| **`"live"`** | Intention is live and unspent | Creating tx is CCC-`committed` (or cannot be resolved via `getTransaction`), **and** `getCellLive` returns the output. Discovery skips spent CCC-cache entries that `findCells` still yields. |
-| **`"pending"`** | Transaction is in mempool or not yet committed | Creating-tx CCC status is `"sent"`, `"pending"`, or `"proposed"` after the raw re-check above (including CCC client send-cache cells surfaced by `findCells`) |
-| **`"spent"`** | Intention has been spent (settled or reclaimed) | Creating tx is CCC-`committed`, cell not live, **and** spending transaction found via indexer (`getIntention` only) |
-| **`"unknown"`** | Spend status is uncertain (IntentionStatus) | Creating tx is CCC-`committed`, cell not live, **but** no spending transaction found (successful lookup with empty result = indexer lag) (`getIntention` only). Not the same as CCC creating-tx status `"unknown"`. |
+| **`"live"`** | Intention is live and unspent | `getCellLive` returns the output (checked first). `getIntention` does **not** require a creating-tx status lookup when the cell is live. Discovery additionally resolves creating-tx status and skips spent CCC-cache entries that `findCells` still yields. |
+| **`"pending"`** | Transaction is in mempool or not yet committed | Creating-tx CCC status is `"sent"`, `"pending"`, or `"proposed"` after the raw re-check above (including CCC client send-cache cells surfaced by `findCells`); only when `getCellLive` misses |
+| **`"spent"`** | Intention has been spent (settled or reclaimed) | Creating tx is CCC-`committed` after the raw re-check, cell not live, **and** a spending transaction is found via indexer that is still `"committed"` after the same raw re-check (`getIntention` only) |
+| **`"unknown"`** | Spend status is uncertain (IntentionStatus) | Creating tx is CCC-`committed` after the raw re-check, cell not live, **but** no *committed* spending transaction is found (empty indexer result, or spender only cached / raw `unknown`/`rejected` after reorg) (`getIntention` only). Not the same as CCC creating-tx status `"unknown"`. |
 | **`null`** | Intention not found | Transaction doesn't exist, invalid output index (non-integer / u32 overflow), creating-tx CCC/raw status is `"rejected"` / `"unknown"` / other non-collectable (including a cached `"committed"` that the node now reports as `"unknown"` after a reorg), or the output is not locked by the configured CID lock |
-| **throws Error** | Lookup or decode failure | Indexer/RPC network error, or cell has the CID lock but malformed args (not a valid CID Intention) |
+| **throws Error** | Lookup or decode failure | Indexer/RPC network error, or cell has the CID lock but malformed args (not a valid CID Intention), including an embedded User Lock hash-type byte outside `0`/`1`/`2`/`4` |
 
 **Key distinctions**:
 - **`"pending"` vs `"unknown"`**: `"pending"` means the creating transaction is still in mempool (not yet committed). `"unknown"` means the transaction is committed but we cannot determine if the cell is spent due to **indexer lag** (successful lookup found no spending tx).
 - **`"unknown"` vs Error**: `"unknown"` is returned when the indexer lookup **succeeds** but finds no spending transaction (lag). If the indexer/RPC lookup **fails** (network error), the function **throws** an error that propagates to the caller.
-- **`"spent"` requires proof**: An Intention is only marked `"spent"` when the spending transaction is **actually found** via the indexer. This prevents falsely marking live cells as spent due to indexer lag.
+- **`"spent"` requires proof**: An Intention is only marked `"spent"` when a spending transaction is **found via the indexer and still `"committed"` after the raw re-check**. This prevents falsely marking live cells as spent due to indexer lag or a reorg that drops the spender.
 - **`null` vs Error**: `null` is returned when the transaction genuinely doesn't exist, the output index is invalid, the transaction was rejected, or the output is **not** locked by the configured CID lock (e.g. a normal secp wallet cell). If the cell **is** locked by the CID lock but has malformed args, the function **throws** an error.
 
 **Settlement hop classification** (when `status === "spent"`):

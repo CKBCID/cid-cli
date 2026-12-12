@@ -1,4 +1,5 @@
 import { ccc } from "@ckb-ccc/core";
+import { getCommittedCreatingPackHeight } from "./creatingTx.js";
 import type {
   CidConfig,
   IntentionCell,
@@ -76,17 +77,22 @@ export async function reclaimTimeout(
   const { feeRate, extraCellDeps } = options ?? {};
   const client = signer.client;
 
-  // 1. Verify timeout has been reached
+  // 1. Verify timeout has been reached using the same creating-tx resolution as
+  // getIntention (raw re-check). Pack height comes from the current confirmation.
   if (!intentionCell.outPoint.txHash) {
     throw new Error("Intention cell has no outPoint");
   }
 
-  const txWithStatus = await client.getTransaction(intentionCell.outPoint.txHash);
-  if (!txWithStatus || !txWithStatus.blockNumber) {
-    throw new Error("Intention transaction not confirmed");
+  const packHeight = await getCommittedCreatingPackHeight(
+    client,
+    intentionCell.outPoint.txHash,
+  );
+  if (packHeight === null) {
+    throw new Error(
+      "Intention creating transaction is not committed (missing, rejected, unknown, or unconfirmed after reorg)",
+    );
   }
 
-  const packHeight = txWithStatus.blockNumber;
   const tipHeader = await client.getTipHeader();
   const judgeHeight = tipHeader.number;
 

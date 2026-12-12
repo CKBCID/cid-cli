@@ -356,6 +356,20 @@ async function selectUdtInputsForSendableTx(
           `(including xUDT change occupied capacity and fees).`,
       );
     }
+  } else {
+    // CCC may keep a large equal-amount set (≥2 inputs) even when a smaller
+    // mixed cover among all live cells is fundable — prefer the smaller set.
+    const smaller = findCapacitySufficientUdtSubset(
+      all,
+      needed,
+      intentionCapacity,
+      changeOccupied,
+      plainCkb,
+      selectedKeys,
+    );
+    if (smaller && smaller.length < chosen.length) {
+      chosen = smaller;
+    }
   }
 
   await applyUdtInputSubset(tx, client, type, chosen);
@@ -653,14 +667,113 @@ function coverUsingEqualAmountGroups(
   return best?.subset ?? null;
 }
 
+function considerCoverCandidate(
+  best: CoverScore | null,
+  subset: UdtCandidate[] | null,
+  preferredKeys: Set<string>,
+  predicate?: (subset: UdtCandidate[]) => boolean,
+): CoverScore | null {
+  if (!subset) {
+    return best;
+  }
+  const score = scoreCover(subset, preferredKeys);
+  if (
+    !best ||
+    (predicate
+      ? isBetterFundableCover(score, best)
+      : isBetterSmallCover(score, best))
+  ) {
+    return score;
+  }
+  return best;
+}
+
 /**
- * Find a minimum-count u128-valid cover of 3+ cells. Tries equal-amount groups
- * first (bounded), then exhaustive for n≤20, then DFS. When a capacity
- * predicate is present, amount-only hits that fail the predicate keep
- * extending so a longer fundable superset can be found.
+ * All combinations of exactly `size` cells (size 3 or 4) with aggregate in
+ * `[needed, MAX]` that pass `predicate`. O(n^size) but order-independent and
+ * bounded for wallet-scale n (n≈200 → ~8e6 triples).
+ */
+function findFixedSizeCover(
+  pool: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+  size: 3 | 4,
+  predicate?: (subset: UdtCandidate[]) => boolean,
+): UdtCandidate[] | null {
+  const n = pool.length;
+  if (n < size) {
+    return null;
+  }
+  // Quads are O(n^4); only use for modest pools (equal-amount handles large equal quads).
+  if (size === 4 && n > 48) {
+    return null;
+  }
+  const state: { best: CoverScore | null } = { best: null };
+
+  const accept = (subset: UdtCandidate[]): void => {
+    let sum = 0n;
+    for (const c of subset) {
+      sum += c.amount;
+      if (sum > XUDT_AMOUNT_MAX) {
+        return;
+      }
+    }
+    if (sum < needed || sum > XUDT_AMOUNT_MAX) {
+      return;
+    }
+    if (predicate && !predicate(subset)) {
+      return;
+    }
+    state.best = considerCoverCandidate(
+      state.best,
+      subset,
+      preferredKeys,
+      predicate,
+    );
+  };
+
+  if (size === 3) {
+    for (let i = 0; i < n - 2; i++) {
+      for (let j = i + 1; j < n - 1; j++) {
+        const sum2 = pool[i]!.amount + pool[j]!.amount;
+        if (sum2 > XUDT_AMOUNT_MAX) {
+          continue;
+        }
+        for (let k = j + 1; k < n; k++) {
+          accept([pool[i]!, pool[j]!, pool[k]!]);
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < n - 3; i++) {
+      for (let j = i + 1; j < n - 2; j++) {
+        const sum2 = pool[i]!.amount + pool[j]!.amount;
+        if (sum2 > XUDT_AMOUNT_MAX) {
+          continue;
+        }
+        for (let k = j + 1; k < n - 1; k++) {
+          const sum3 = sum2 + pool[k]!.amount;
+          if (sum3 > XUDT_AMOUNT_MAX) {
+            continue;
+          }
+          for (let l = k + 1; l < n; l++) {
+            accept([pool[i]!, pool[j]!, pool[k]!, pool[l]!]);
+          }
+        }
+      }
+    }
+  }
+  return state.best?.subset ?? null;
+}
+
+/**
+ * Find a minimum-count u128-valid cover of 3+ cells.
  *
- * An inconclusive (budget-exhausted) search throws rather than returning null,
- * so callers do not treat "not found yet" as proof of absence.
+ * Equal-amount groups are a candidate only — they must not hide a smaller mixed
+ * cover. For n≤20, exhaustive search wins. For larger pools, bounded fixed-size
+ * enumeration (triples, then quads if needed) finds mixed covers independent of
+ * candidate order; DFS is a last resort. Inconclusive search throws rather than
+ * returning null.
  */
 function findMinCountValidCover(
   candidates: UdtCandidate[],
@@ -673,24 +786,45 @@ function findMinCountValidCover(
     return null;
   }
 
-  const equalCover = coverUsingEqualAmountGroups(
-    pool,
-    needed,
+  let best: CoverScore | null = null;
+  best = considerCoverCandidate(
+    best,
+    coverUsingEqualAmountGroups(pool, needed, preferredKeys, predicate),
     preferredKeys,
     predicate,
   );
-  if (equalCover) {
-    return equalCover;
-  }
 
   if (pool.length <= 20) {
-    return exhaustiveMinCountValidCover(
-      pool,
-      needed,
+    best = considerCoverCandidate(
+      best,
+      exhaustiveMinCountValidCover(pool, needed, preferredKeys, predicate),
+      preferredKeys,
+      predicate,
+    );
+    return best?.subset ?? null;
+  }
+
+  // Prefer a 3-cell mixed cover over a larger equal-amount cover when both work.
+  if (!best || best.count > 3) {
+    best = considerCoverCandidate(
+      best,
+      findFixedSizeCover(pool, needed, preferredKeys, 3, predicate),
       preferredKeys,
       predicate,
     );
   }
+  if (!best || best.count > 4) {
+    best = considerCoverCandidate(
+      best,
+      findFixedSizeCover(pool, needed, preferredKeys, 4, predicate),
+      preferredKeys,
+      predicate,
+    );
+  }
+  if (best) {
+    return best.subset;
+  }
+
   const soft = dfsMinCountValidCover(
     pool,
     needed,
@@ -702,11 +836,8 @@ function findMinCountValidCover(
     return soft.subset;
   }
   if (soft.completed) {
-    // Full DFS finished with no cover — proven for this pool
     return null;
   }
-  // Soft budget exhausted without an answer: finish with a higher-limit search
-  // (still not a false "unable to select" from a partial walk).
   if (pool.length <= 24) {
     return exhaustiveMinCountValidCover(
       pool,

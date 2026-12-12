@@ -31,6 +31,7 @@ export {
   isStandardXUdt,
   decodeXUdtAmount,
   encodeXUdtAmount,
+  encodeXUdtAmountRaw,
   assertXUdtAmount,
   XUDT_AMOUNT_MIN,
   XUDT_AMOUNT_MAX,

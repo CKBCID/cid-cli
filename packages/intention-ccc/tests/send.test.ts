@@ -425,11 +425,11 @@ describe("estimateIntentionCost validation", () => {
     vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
     vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
     vi.spyOn(ccc.Transaction.prototype, "getInputsUdtBalance").mockResolvedValue(1000000n);
-    vi.spyOn(ccc.Transaction.prototype, "getInputsCapacity").mockResolvedValue(capacity);
+    vi.spyOn(ccc.Transaction.prototype, "getFee").mockResolvedValue(1000n);
 
     await expect(
       estimateIntentionCost(createMockSigner(), mockConfig, processTypeHash, payload, capacity, xUdt),
-    ).resolves.toBeDefined();
+    ).resolves.toBe(capacity + 1000n);
   });
 
   it("rejects user lock with data2 hash_type", async () => {
@@ -619,8 +619,8 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
     vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
     vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
     vi.spyOn(ccc.Transaction.prototype, "getInputsUdtBalance").mockResolvedValue(1000000n);
-    // Adaptive estimate returns collected input capacity after completion
-    vi.spyOn(ccc.Transaction.prototype, "getInputsCapacity").mockResolvedValue(1n);
+    // Adaptive estimate returns intentionCapacity + fee after completion
+    vi.spyOn(ccc.Transaction.prototype, "getFee").mockResolvedValue(0n);
   }
 
   // User locks whose args are not 20 bytes: shorter (2 bytes) and longer
@@ -811,7 +811,26 @@ describe("estimateIntentionCost adaptive collection", () => {
       undefined,
       1000n,
     );
-    // Collected inputs must cover the Intention output
+    // Net cost is Intention + fee (not the sum of all input cells)
     expect(cost).toBeGreaterThan(capacity);
+    expect(cost).toBeLessThan(400_000_000_000n);
+  });
+
+  it("reports net cost (Intention + fee), not gross input capacity of a large cell", async () => {
+    const largeCell = 10_000_000_000_000n;
+    const cost = await estimateIntentionCost(
+      createFundingSigner({ cellCapacities: [largeCell] }).signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      capacity,
+      undefined,
+      1000n,
+    );
+    // Must not report the whole 100_000 CKB input as the "cost"
+    expect(cost).toBeLessThan(largeCell);
+    expect(cost).toBeGreaterThan(capacity);
+    // Closely tracks intentionCapacity + fee (change is returned)
+    expect(cost - capacity).toBeLessThan(1_000_000_000n); // fee << 10 CKB at rate 1000
   });
 });

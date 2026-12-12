@@ -154,11 +154,16 @@ export function decodeXUdtAmount(data: Uint8Array): bigint {
 }
 
 /**
- * Encode xUDT amount to 16-byte little-endian u128.
- * Requires `1 <= amount <= 2^128 - 1` (rejects 0, negatives, and values that would wrap).
+ * Encode an unsigned 128-bit amount (including 0) to 16-byte little-endian u128.
+ * Rejects negatives and values that would wrap past 2^128 - 1.
+ * For creating new Intentions prefer {@link encodeXUdtAmount} (nonzero).
  */
-export function encodeXUdtAmount(amount: bigint): Uint8Array {
-  assertXUdtAmount(amount);
+export function encodeXUdtAmountRaw(amount: bigint): Uint8Array {
+  if (amount < 0n || amount > XUDT_AMOUNT_MAX) {
+    throw new Error(
+      `xUDT amount out of range: must satisfy 0 <= amount <= 2^128-1, got ${amount}`,
+    );
+  }
   const data = new Uint8Array(16);
   let remaining = amount;
   for (let i = 0; i < 16; i++) {
@@ -166,6 +171,15 @@ export function encodeXUdtAmount(amount: bigint): Uint8Array {
     remaining >>= 8n;
   }
   return data;
+}
+
+/**
+ * Encode xUDT amount to 16-byte little-endian u128 for creating Intentions.
+ * Requires `1 <= amount <= 2^128 - 1` (rejects 0, negatives, and values that would wrap).
+ */
+export function encodeXUdtAmount(amount: bigint): Uint8Array {
+  assertXUdtAmount(amount);
+  return encodeXUdtAmountRaw(amount);
 }
 
 /**

@@ -8,7 +8,7 @@ import {
   TIMEOUT_BLOCKS,
   fromCkbScript,
   isStandardXUdt,
-  encodeXUdtAmount,
+  encodeXUdtAmountRaw,
 } from "./utils.js";
 
 /**
@@ -232,6 +232,23 @@ async function completeTimeoutReclaimFee(
  * are added by the callers (real headers in `reclaimTimeout`, placeholders in
  * `estimateTimeoutReclaimFee`).
  */
+/**
+ * Exact refund cell data for timeout reclaim.
+ * Prefer the original on-chain bytes so amount 0 (accepted by decode/getIntention)
+ * round-trips without the create-time nonzero check on encodeXUdtAmount.
+ */
+function refundOutputData(intentionCell: IntentionCell): ccc.Hex {
+  if (!intentionCell.xUdt) {
+    return "0x";
+  }
+  const onChain = intentionCell.cell?.outputData;
+  if (onChain && ccc.bytesFrom(onChain).length >= 16) {
+    return onChain;
+  }
+  // Fallback when the decoded cell object lacks data (e.g. partial fixtures)
+  return ccc.hexFrom(encodeXUdtAmountRaw(intentionCell.xUdt.amount));
+}
+
 async function buildTimeoutReclaimSkeleton(
   client: ccc.Client,
   config: CidConfig,
@@ -256,11 +273,7 @@ async function buildTimeoutReclaimSkeleton(
         capacity: intentionCell.capacity, // Exact refund
       },
     ],
-    outputsData: [
-      intentionCell.xUdt
-        ? ccc.hexFrom(encodeXUdtAmount(intentionCell.xUdt.amount))
-        : "0x",
-    ],
+    outputsData: [refundOutputData(intentionCell)],
   });
 
   // CID code cell dep

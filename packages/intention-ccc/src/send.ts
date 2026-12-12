@@ -237,15 +237,16 @@ export async function sendIntention(
 }
 
 /**
- * Estimate the total capacity needed for an Intention (outputs funded from the wallet).
+ * Estimate the CKB cost of sending an Intention (Intention capacity + miner fee).
  * Does not sign or send a transaction; useful for balance checks.
  *
  * Runs the same input collection and fee completion as `sendIntention`
  * (`completeInputsByUdt` / `completeInputsByCapacity` / `completeFeeBy`), including
  * the lock cell deps and witnesses that `prepareTransaction` adds (e.g.
- * Secp256k1Blake160). Returns the sum of collected input capacities — the CKB
- * that must be available in the selected cells. When `feeRate` is omitted, uses
- * `signer.client.getFeeRate()` (RPC errors propagate).
+ * Secp256k1Blake160). Returns `intentionCapacity + fee` — the net CKB spent once
+ * change is returned to the signer — not the gross capacity of selected inputs
+ * (a single large cell can make gross inputs far larger than the true cost).
+ * When `feeRate` is omitted, uses `signer.client.getFeeRate()` (RPC errors propagate).
  *
  * @param signer - CCC Signer instance (its recommended lock is the User Lock)
  * @param config - CID lock configuration
@@ -256,7 +257,7 @@ export async function sendIntention(
  * @param xUdt - Optional xUDT asset
  * @param feeRate - Optional fee rate in shannons per KB (default: the network fee
  *   rate from `signer.client.getFeeRate()`, same source as `estimateTimeoutReclaimFee`)
- * @returns Estimated total capacity drawn from wallet inputs
+ * @returns Estimated net CKB cost: Intention capacity + transaction fee
  * @throws If the user lock is unsupported (data2), inputs are invalid,
  *   `intentionCapacity` violates the occupied-capacity rule, or the signer
  *   lacks sufficient live cells
@@ -280,5 +281,6 @@ export async function estimateIntentionCost(
     feeRate,
   );
 
-  return tx.getInputsCapacity(signer.client);
+  const fee = await tx.getFee(signer.client);
+  return intentionCapacity + fee;
 }

@@ -227,9 +227,8 @@ if (intention.status === "live") {
 ```typescript
 import { estimateIntentionCost, estimateTimeoutReclaimFee } from "@ckb-cid/intention-ccc";
 
-// Estimate total cost for sending an Intention.
-// Takes the signer: occupied capacity is computed from the signer's user lock,
-// exactly as sendIntention does, so the same capacity rules apply.
+// Estimate net CKB cost for sending an Intention (Intention capacity + fee).
+// Change returned to the signer is not counted. Same collection path as sendIntention.
 const totalCost = await estimateIntentionCost(
   signer,
   config,
@@ -237,7 +236,7 @@ const totalCost = await estimateIntentionCost(
   payloadData,
   60_000_000_000n,
 );
-console.log(`Estimated total cost: ${totalCost} shannons`);
+console.log(`Estimated net cost: ${totalCost} shannons`);
 
 // Estimate fee for timeout reclaim.
 // Runs the same input collection as reclaimTimeout (no sign/broadcast).
@@ -250,7 +249,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 ### Send Functions
 
 - `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell. `processTypeHash` is the script hash of the Process state cell's TYPE_ID type script.
-- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate total capacity by running the same input collection and fee completion as `sendIntention` (no sign/broadcast), including lock cell deps from `prepareTransaction`. Returns collected input capacity. `feeRate` defaults to `signer.client.getFeeRate()`.
+- `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate net CKB cost (`intentionCapacity + fee`) by running the same input collection and fee completion as `sendIntention` (no sign/broadcast), including lock cell deps from `prepareTransaction`. Change returned to the signer is not counted. `feeRate` defaults to `signer.client.getFeeRate()`.
 
 ### Query Functions
 

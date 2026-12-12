@@ -426,6 +426,108 @@ describe("reclaimTimeout header deps", () => {
     ).rejects.toThrow(/exact embedded (User )?Lock|AnyoneCanPay/i);
   });
 
+  it("reclaims an on-chain xUDT Intention with amount 0 without create-time encode checks", async () => {
+    const packHeight = 1000n;
+    const judgeHeight = 12000n;
+    const zeroAmountData = ccc.hexFrom(new Uint8Array(16)); // 16 zero bytes
+
+    const mockIntention: IntentionCell = {
+      cell: ccc.Cell.from({
+        outPoint: { txHash: "0x" + "aa".repeat(32), index: 0 },
+        cellOutput: {
+          capacity: 250_00000000n,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: "0x" + "42".repeat(40),
+          }),
+          type: ccc.Script.from({
+            codeHash: "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95",
+            hashType: "data1",
+            args: "0x1234",
+          }),
+        },
+        outputData: zeroAmountData,
+      }),
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 250_00000000n,
+      xUdt: {
+        typeScript: ccc.Script.from({
+          codeHash: "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95",
+          hashType: "data1",
+          args: "0x1234",
+        }),
+        amount: 0n, // Decoded from chain; create path would reject this
+      },
+      status: "live",
+    };
+
+    let capturedTx: ccc.Transaction | undefined;
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getTransaction() {
+          return {
+            transaction: ccc.Transaction.from({}),
+            status: "committed",
+            blockNumber: packHeight,
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+            hash: "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getHeaderByNumber(height: bigint) {
+          return {
+            number: height,
+            hash: height === packHeight ? "0x" + "aa".repeat(32) : "0x" + "ff".repeat(32),
+          } as ccc.ClientBlockHeader;
+        },
+        async getKnownScript() {
+          return { cellDeps: [] };
+        },
+        async getCellDeps() {
+          return [];
+        },
+      },
+      mockIntention,
+    ) as unknown as ccc.Client;
+
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return { script: userLockScriptFrom(mockIntention) };
+      },
+      async sendTransaction(tx: ccc.Transaction) {
+        capturedTx = tx;
+        return "0x" + "bb".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(0n);
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false]);
+
+    await expect(
+      reclaimTimeout(mockSigner, mockConfig, mockIntention),
+    ).resolves.toEqual({ txHash: "0x" + "bb".repeat(32) });
+
+    expect(capturedTx).toBeDefined();
+    expect(capturedTx!.outputsData[0]).toBe(zeroAmountData);
+  });
+
   it("fails clearly when the only exact User Lock cells are typed (xUDT)", async () => {
     const packHeight = 1000n;
     const judgeHeight = 12000n;

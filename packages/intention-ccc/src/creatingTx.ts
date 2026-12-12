@@ -30,15 +30,18 @@ export type CreatingTxResolution =
        */
       packHeight?: bigint;
       /**
-       * Hash of the block that currently confirms the creating tx (raw
-       * `tx_status.block_hash`). Prefer this for pack headerDeps — CCC caches
-       * headers by height, so a height-keyed lookup can return an orphaned
-       * pre-reorg header.
+       * Hash of the block that currently confirms the creating tx — only from
+       * raw `tx_status.block_hash`. Never from CCC's cached transaction
+       * `blockHash` (that can be an orphaned pre-reorg header). When unset,
+       * reclaim loads the pack header via `getHeaderByNumberNoCache`.
        */
       packBlockHash?: ccc.Hex;
     };
 
-/** Confirmed creating-tx pack height (+ optional confirming block hash). */
+/**
+ * Confirmed creating-tx pack height. `packBlockHash` is set only from raw
+ * `tx_status.block_hash` (never from CCC's cached transaction `blockHash`).
+ */
 export type CommittedCreatingConfirmation = {
   packHeight: bigint;
   packBlockHash?: ccc.Hex;
@@ -81,15 +84,6 @@ function packHeightFromResponse(
   return ccc.numFrom(response.blockNumber);
 }
 
-function packBlockHashFromResponse(
-  response: ccc.ClientTransactionResponse,
-): ccc.Hex | undefined {
-  if (!response.blockHash) {
-    return undefined;
-  }
-  return ccc.hexFrom(response.blockHash);
-}
-
 /**
  * Re-check node status when CCC may be serving a stale cached record
  * (`sent` / `pending` / `proposed` / `committed`). Trusts the raw reply only —
@@ -124,15 +118,15 @@ async function recheckCachedTxStatus(
     rawStatus === "committed"
   ) {
     // Trust raw status; keep cached body (creating-tx outputs are immutable).
-    // Pack height/hash come from the raw confirmation when present.
+    // Pack height may fall back to the cached height; pack block hash only from
+    // raw `tx_status.block_hash` (never CCC's cached `blockHash`).
     if (rawStatus === "committed") {
       return {
         outcome: "present",
         status: rawStatus,
         response: cached,
         packHeight: packHeightFromRaw(raw) ?? packHeightFromResponse(cached),
-        packBlockHash:
-          packBlockHashFromRaw(raw) ?? packBlockHashFromResponse(cached),
+        packBlockHash: packBlockHashFromRaw(raw),
       };
     }
     return {
@@ -194,10 +188,8 @@ export async function resolveCreatingTransaction(
         response.status === "committed"
           ? packHeightFromResponse(response)
           : undefined,
-      packBlockHash:
-        response.status === "committed"
-          ? packBlockHashFromResponse(response)
-          : undefined,
+      // No raw block_hash available (no requestor / raw null) — leave unset so
+      // reclaim uses getHeaderByNumberNoCache instead of a stale cached hash.
     };
   }
   // CCC "rejected" / "unknown" / other (including rejected with a retained body)

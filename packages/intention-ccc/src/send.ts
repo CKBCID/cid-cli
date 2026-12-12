@@ -324,20 +324,24 @@ async function selectUdtInputsForSendableTx(
   }
 
   const plainCkb = await sumPlainCkbCapacity(fundingSigner);
-  const changeOccupied =
-    sumUdtAmounts(chosen) > needed
-      ? occupiedCapacity(userLockScript, type, 16)
-      : 0n;
-  const required =
-    intentionCapacity + changeOccupied + UDT_FUNDING_FEE_PAD;
+  // Occupied size of an xUDT change cell; included only for subsets with surplus.
+  const changeOccupied = occupiedCapacity(userLockScript, type, 16);
 
-  if (sumUdtCapacities(chosen) + plainCkb < required) {
-    const minUdtCapacity =
-      required > plainCkb ? required - plainCkb : 0n;
+  if (
+    !subsetCanFund(
+      chosen,
+      needed,
+      intentionCapacity,
+      changeOccupied,
+      plainCkb,
+    )
+  ) {
     const upgraded = findCapacitySufficientUdtSubset(
       all,
       needed,
-      minUdtCapacity,
+      intentionCapacity,
+      changeOccupied,
+      plainCkb,
       selectedKeys,
     );
     if (upgraded) {
@@ -363,10 +367,36 @@ async function sumPlainCkbCapacity(fundingSigner: ccc.Signer): Promise<bigint> {
   return total;
 }
 
+/** Capacity needed from inputs for a specific UDT subset (includes its change). */
+function subsetFundingRequired(
+  subset: UdtCandidate[],
+  needed: bigint,
+  intentionCapacity: bigint,
+  changeOccupied: bigint,
+): bigint {
+  const change =
+    sumUdtAmounts(subset) > needed ? changeOccupied : 0n;
+  return intentionCapacity + change + UDT_FUNDING_FEE_PAD;
+}
+
+function subsetCanFund(
+  subset: UdtCandidate[],
+  needed: bigint,
+  intentionCapacity: bigint,
+  changeOccupied: bigint,
+  plainCkb: bigint,
+): boolean {
+  return (
+    sumUdtCapacities(subset) + plainCkb >=
+    subsetFundingRequired(subset, needed, intentionCapacity, changeOccupied)
+  );
+}
+
 /**
  * Small covering subset with aggregate in `[needed, XUDT_AMOUNT_MAX]`.
  * Prefers fewest cells; among ties, CCC-selected cells and larger token amounts.
- * Scans all candidates (singles, then pairs, then greedy) — no first-N cutoff.
+ * Scans all candidates — no first-N cutoff. Uses exhaustive search for wallet-
+ * sized pools and DFS otherwise so 3+ covers are not missed by greedy traps.
  */
 function findSmallValidUdtSubset(
   candidates: UdtCandidate[],
@@ -416,7 +446,7 @@ function findSmallValidUdtSubset(
     return bestPair;
   }
 
-  return greedyCoverUdtSubset(candidates, needed);
+  return findMinCountValidCover(candidates, needed, preferredKeys);
 }
 
 function pickPreferredUdtCell(
@@ -436,126 +466,249 @@ function pickPreferredUdtCell(
   });
 }
 
-/**
- * Greedy cover when 3+ cells are required: repeatedly add the cell that most
- * progresses toward `needed` without exceeding u128.
- */
-function greedyCoverUdtSubset(
-  candidates: UdtCandidate[],
-  needed: bigint,
-): UdtCandidate[] | null {
-  const remaining = [...candidates];
-  const used: UdtCandidate[] = [];
-  let sum = 0n;
-  while (sum < needed) {
-    let bestIdx = -1;
-    let bestProgress = -1n;
-    let bestCap = -1n;
-    for (let i = 0; i < remaining.length; i++) {
-      const c = remaining[i]!;
-      if (sum + c.amount > XUDT_AMOUNT_MAX) {
-        continue;
-      }
-      const progress =
-        c.amount < needed - sum ? c.amount : needed - sum;
-      if (
-        bestIdx < 0 ||
-        progress > bestProgress ||
-        (progress === bestProgress && c.capacity > bestCap)
-      ) {
-        bestIdx = i;
-        bestProgress = progress;
-        bestCap = c.capacity;
-      }
+/** Among fundable cells, prefer preferred keys, then higher capacity headroom. */
+function pickPreferredFundableUdtCell(
+  cells: UdtCandidate[],
+  preferredKeys: Set<string>,
+): UdtCandidate {
+  const preferred = cells.filter((c) => preferredKeys.has(c.key));
+  const pool = preferred.length > 0 ? preferred : cells;
+  return pool.reduce((best, c) => {
+    if (c.capacity !== best.capacity) {
+      return c.capacity > best.capacity ? c : best;
     }
-    if (bestIdx < 0) {
-      return null;
+    // Prefer less surplus when capacity ties (cheaper change / closer fit)
+    if (c.amount !== best.amount) {
+      return c.amount < best.amount ? c : best;
     }
-    const [picked] = remaining.splice(bestIdx, 1);
-    used.push(picked!);
-    sum += picked!.amount;
+    return best;
+  });
+}
+
+type CoverScore = {
+  subset: UdtCandidate[];
+  count: number;
+  pref: number;
+  amount: bigint;
+  capacity: bigint;
+};
+
+function scoreCover(
+  subset: UdtCandidate[],
+  preferredKeys: Set<string>,
+): CoverScore {
+  return {
+    subset,
+    count: subset.length,
+    pref: subset.reduce(
+      (n, c) => n + (preferredKeys.has(c.key) ? 1 : 0),
+      0,
+    ),
+    amount: sumUdtAmounts(subset),
+    capacity: sumUdtCapacities(subset),
+  };
+}
+
+function isBetterSmallCover(a: CoverScore, b: CoverScore): boolean {
+  if (a.count !== b.count) {
+    return a.count < b.count;
   }
-  return used;
+  if (a.pref !== b.pref) {
+    return a.pref > b.pref;
+  }
+  if (a.amount !== b.amount) {
+    return a.amount > b.amount;
+  }
+  return a.capacity > b.capacity;
+}
+
+function isBetterFundableCover(a: CoverScore, b: CoverScore): boolean {
+  if (a.count !== b.count) {
+    return a.count < b.count;
+  }
+  if (a.pref !== b.pref) {
+    return a.pref > b.pref;
+  }
+  if (a.capacity !== b.capacity) {
+    return a.capacity > b.capacity;
+  }
+  return a.amount < b.amount;
 }
 
 /**
- * Valid covering subset whose total CKB capacity is at least `minUdtCapacity`.
- * Prefers fewest cells (singles, then pairs, then greedy-with-capacity).
+ * Find a minimum-count u128-valid cover of 3+ cells. Exhaustive for n≤20;
+ * ascending-amount DFS otherwise (avoids near-MAX greedy traps).
+ */
+function findMinCountValidCover(
+  candidates: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+  predicate?: (subset: UdtCandidate[]) => boolean,
+): UdtCandidate[] | null {
+  if (candidates.length < 3) {
+    return null;
+  }
+  if (candidates.length <= 20) {
+    return exhaustiveMinCountValidCover(
+      candidates,
+      needed,
+      preferredKeys,
+      predicate,
+    );
+  }
+  return dfsMinCountValidCover(
+    candidates,
+    needed,
+    preferredKeys,
+    predicate,
+  );
+}
+
+function exhaustiveMinCountValidCover(
+  candidates: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+  predicate?: (subset: UdtCandidate[]) => boolean,
+): UdtCandidate[] | null {
+  const n = candidates.length;
+  let best: CoverScore | null = null;
+  const limit = 1 << n;
+  for (let mask = 1; mask < limit; mask++) {
+    const subset: UdtCandidate[] = [];
+    let sum = 0n;
+    for (let i = 0; i < n; i++) {
+      if ((mask & (1 << i)) === 0) {
+        continue;
+      }
+      sum += candidates[i]!.amount;
+      if (sum > XUDT_AMOUNT_MAX) {
+        break;
+      }
+      subset.push(candidates[i]!);
+    }
+    if (sum < needed || sum > XUDT_AMOUNT_MAX) {
+      continue;
+    }
+    if (predicate && !predicate(subset)) {
+      continue;
+    }
+    const score = scoreCover(subset, preferredKeys);
+    if (
+      !best ||
+      (predicate
+        ? isBetterFundableCover(score, best)
+        : isBetterSmallCover(score, best))
+    ) {
+      best = score;
+    }
+  }
+  return best?.subset ?? null;
+}
+
+/**
+ * DFS over candidates sorted by ascending amount so near-MAX cells are tried
+ * later and cannot block a multi-small-cell cover.
+ */
+function dfsMinCountValidCover(
+  candidates: UdtCandidate[],
+  needed: bigint,
+  preferredKeys: Set<string>,
+  predicate?: (subset: UdtCandidate[]) => boolean,
+): UdtCandidate[] | null {
+  const order = [...candidates].sort((a, b) =>
+    a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0,
+  );
+  let best: CoverScore | null = null;
+  const current: UdtCandidate[] = [];
+
+  const dfs = (start: number, sum: bigint): void => {
+    if (best && current.length >= best.count) {
+      return;
+    }
+    if (sum >= needed && sum <= XUDT_AMOUNT_MAX) {
+      if (!predicate || predicate(current)) {
+        const score = scoreCover([...current], preferredKeys);
+        if (
+          !best ||
+          (predicate
+            ? isBetterFundableCover(score, best)
+            : isBetterSmallCover(score, best))
+        ) {
+          best = score;
+        }
+      }
+      // Still try adding more only if we need a different predicate fit; for
+      // min-count covers, longer subsets cannot beat this count.
+      return;
+    }
+    for (let i = start; i < order.length; i++) {
+      const c = order[i]!;
+      const next = sum + c.amount;
+      if (next > XUDT_AMOUNT_MAX) {
+        continue;
+      }
+      if (best && current.length + 1 >= best.count && next < needed) {
+        // Even finishing this branch needs ≥ best.count cells
+        continue;
+      }
+      current.push(c);
+      dfs(i + 1, next);
+      current.pop();
+    }
+  };
+
+  dfs(0, 0n);
+  return best?.subset ?? null;
+}
+
+/**
+ * Valid covering subset that can fund Intention capacity + its own change + fees
+ * (with available plain CKB). Prefers fewest cells; does not pull in every
+ * covering cell when a smaller fundable subset exists.
  */
 function findCapacitySufficientUdtSubset(
   candidates: UdtCandidate[],
   needed: bigint,
-  minUdtCapacity: bigint,
+  intentionCapacity: bigint,
+  changeOccupied: bigint,
+  plainCkb: bigint,
   preferredKeys: Set<string>,
 ): UdtCandidate[] | null {
+  const funds = (subset: UdtCandidate[]) =>
+    subsetCanFund(
+      subset,
+      needed,
+      intentionCapacity,
+      changeOccupied,
+      plainCkb,
+    );
+
   const singles = candidates.filter(
-    (c) =>
-      c.amount >= needed &&
-      c.amount <= XUDT_AMOUNT_MAX &&
-      c.capacity >= minUdtCapacity,
+    (c) => c.amount >= needed && c.amount <= XUDT_AMOUNT_MAX && funds([c]),
   );
   if (singles.length > 0) {
-    return [pickPreferredUdtCell(singles, preferredKeys)];
+    return [pickPreferredFundableUdtCell(singles, preferredKeys)];
   }
 
-  let bestPair: UdtCandidate[] | null = null;
-  let bestCap = -1n;
-  let bestPref = -1;
+  let bestPair: CoverScore | null = null;
   for (let i = 0; i < candidates.length; i++) {
     for (let j = i + 1; j < candidates.length; j++) {
-      const a = candidates[i]!;
-      const b = candidates[j]!;
-      const sum = a.amount + b.amount;
-      const cap = a.capacity + b.capacity;
-      if (sum < needed || sum > XUDT_AMOUNT_MAX || cap < minUdtCapacity) {
+      const subset = [candidates[i]!, candidates[j]!];
+      const sum = sumUdtAmounts(subset);
+      if (sum < needed || sum > XUDT_AMOUNT_MAX || !funds(subset)) {
         continue;
       }
-      const pref =
-        (preferredKeys.has(a.key) ? 1 : 0) + (preferredKeys.has(b.key) ? 1 : 0);
-      if (
-        !bestPair ||
-        pref > bestPref ||
-        (pref === bestPref && cap > bestCap)
-      ) {
-        bestPair = [a, b];
-        bestCap = cap;
-        bestPref = pref;
+      const score = scoreCover(subset, preferredKeys);
+      if (!bestPair || isBetterFundableCover(score, bestPair)) {
+        bestPair = score;
       }
     }
   }
   if (bestPair) {
-    return bestPair;
+    return bestPair.subset;
   }
 
-  // Greedy: cover tokens first, then add highest-capacity cells that still fit
-  const base = greedyCoverUdtSubset(candidates, needed);
-  if (!base) {
-    return null;
-  }
-  if (sumUdtCapacities(base) >= minUdtCapacity) {
-    return base;
-  }
-  const usedKeys = new Set(base.map((c) => c.key));
-  let sum = sumUdtAmounts(base);
-  let cap = sumUdtCapacities(base);
-  const extras = candidates
-    .filter((c) => !usedKeys.has(c.key))
-    .sort((a, b) => (a.capacity > b.capacity ? -1 : a.capacity < b.capacity ? 1 : 0));
-  const result = [...base];
-  for (const c of extras) {
-    if (cap >= minUdtCapacity) {
-      break;
-    }
-    if (sum + c.amount > XUDT_AMOUNT_MAX) {
-      continue;
-    }
-    result.push(c);
-    sum += c.amount;
-    cap += c.capacity;
-  }
-  return cap >= minUdtCapacity && sum >= needed && sum <= XUDT_AMOUNT_MAX
-    ? result
-    : null;
+  return findMinCountValidCover(candidates, needed, preferredKeys, funds);
 }
 
 async function applyUdtInputSubset(

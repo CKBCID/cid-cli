@@ -27,7 +27,10 @@ const PLACEHOLDER_TX_HASH = ccc.hexFrom("0x" + "00".repeat(32));
 
 const NO_USER_LOCK_CAPACITY_CELL_ERROR =
   "Timeout reclaim requires a live capacity cell locked by the Intention's User Lock " +
-  "(the exact embedded lock, not only AnyoneCanPay). None was found.";
+    "(the exact embedded lock, not only AnyoneCanPay). None was found.";
+
+const INTENTION_NOT_LIVE_ERROR =
+  "Intention is no longer live (outpoint not found as a live cell)";
 
 /**
  * Build and send a timeout reclaim (timeout_burn) transaction.
@@ -168,13 +171,6 @@ function isPureCapacityCell(cell: ccc.Cell): boolean {
 }
 
 /**
- * Ensure the transaction includes a live pure-capacity input locked by the
- * exact embedded User Lock (not merely an AnyoneCanPay lock tied to the same
- * key, and not a typed or data-bearing cell — those would leave an unbalanced
- * type script or lose application data, because fee completion only collects
- * empty-data capacity cells).
- */
-/**
  * Confirm a pure-capacity User Lock candidate is still unspent via getCellLive.
  * CCC `findCellsByLock` yields the client cache first, so a spent fee cell can
  * otherwise be selected forever. RPC errors propagate.
@@ -197,25 +193,52 @@ async function selectLivePureCapacityCell(
   return candidate;
 }
 
+/**
+ * Ensure the transaction includes a live pure-capacity input locked by the
+ * exact embedded User Lock (not merely an AnyoneCanPay lock tied to the same
+ * key, and not a typed or data-bearing cell — those would leave an unbalanced
+ * type script or lose application data, because fee completion only collects
+ * empty-data capacity cells).
+ *
+ * If a matching User Lock input is already present but spent, it is removed
+ * before a live replacement is added so the reclaim never keeps a spent input.
+ */
 async function ensureEmbeddedUserLockInput(
   tx: ccc.Transaction,
   client: ccc.Client,
   userLock: ccc.Script,
 ): Promise<void> {
+  const lockHash = userLock.hash();
+
+  // Drop spent User Lock inputs (latent: a prior matching input can be stale).
+  // Typed / data-bearing live User Lock inputs are left in place; we still look
+  // for a pure-capacity live cell below when none of the remaining matches qualify.
+  for (let i = tx.inputs.length - 1; i >= 0; i--) {
+    const input = tx.inputs[i]!;
+    const cell = await input.getCell(client);
+    if (cell.cellOutput.lock.hash() !== lockHash) {
+      continue;
+    }
+    const live = await client.getCellLive(input.previousOutput, true);
+    if (!live) {
+      tx.inputs.splice(i, 1);
+      if (tx.witnesses.length > i) {
+        tx.witnesses.splice(i, 1);
+      }
+    }
+  }
+
   if (await transactionHasLockInput(tx, client, userLock)) {
-    // Confirm an existing match is pure capacity and still live
-    const lockHash = userLock.hash();
     for (const input of tx.inputs) {
       const cell = await input.getCell(client);
       if (cell.cellOutput.lock.hash() !== lockHash) {
         continue;
       }
-      const live = await selectLivePureCapacityCell(client, cell);
-      if (live) {
+      if (await selectLivePureCapacityCell(client, cell)) {
         return;
       }
     }
-    // Only typed/data/spent User Lock inputs present — keep looking
+    // Only typed/data User Lock inputs remain — keep looking for pure capacity
   }
 
   // Only live pure-capacity cells: reclaim fee path does not balance type scripts
@@ -236,6 +259,58 @@ async function ensureEmbeddedUserLockInput(
 }
 
 /**
+ * CCC `completeInputsByCapacity` / `completeFeeBy` collect via `signer.findCells`,
+ * which yields the client cache first and does not check liveness. Skip spent
+ * cells (User Lock, AnyoneCanPay, or any other) so fee completion cannot add them.
+ * RPC errors from `getCellLive` propagate.
+ */
+function signerSkippingSpentCells(signer: ccc.Signer): ccc.Signer {
+  const client = signer.client;
+  return new Proxy(signer, {
+    get(target, prop, receiver) {
+      if (prop === "findCells") {
+        return async function* (
+          ...args: Parameters<ccc.Signer["findCells"]>
+        ): AsyncGenerator<ccc.Cell> {
+          for await (const cell of target.findCells(...args)) {
+            const live = await client.getCellLive(cell.outPoint, true);
+            if (!live) {
+              continue;
+            }
+            yield live.cellOutput?.lock ? live : cell;
+          }
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value === "function") {
+        return (value as (...a: unknown[]) => unknown).bind(target);
+      }
+      return value;
+    },
+  });
+}
+
+/**
+ * Confirm every transaction input is still live. Used after fee completion so a
+ * spent cached cell that bypassed findCells filtering cannot remain. RPC errors
+ * propagate.
+ */
+async function requireAllInputsLive(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+): Promise<void> {
+  for (const input of tx.inputs) {
+    const live = await client.getCellLive(input.previousOutput, true);
+    if (!live) {
+      throw new Error(
+        `Timeout reclaim input is not live: ${input.previousOutput.txHash}#${Number(input.previousOutput.index)}. ` +
+          "CCC may have selected a spent cell from the client cache.",
+      );
+    }
+  }
+}
+
+/**
  * Collect fee inputs / change the same way `reclaimTimeout` does after the
  * skeleton and header deps are in place.
  */
@@ -252,9 +327,12 @@ async function completeTimeoutReclaimFee(
   // timeout_burn requires the User Lock itself to appear in inputs.
   await ensureEmbeddedUserLockInput(tx, client, userLock);
 
-  // The refund output has exact capacity, so fee must come from additional inputs
-  await tx.completeInputsByCapacity(signer);
-  await tx.completeFeeBy(signer, feeRate);
+  // Fee completion must not add spent cached cells (User Lock or AnyoneCanPay).
+  const feeSigner = signerSkippingSpentCells(signer);
+  await tx.completeInputsByCapacity(feeSigner);
+  await tx.completeFeeBy(feeSigner, feeRate);
+
+  await requireAllInputsLive(tx, client);
 
   // Re-check after coin selection (ACP-only selection must not strip the User Lock)
   if (!(await transactionHasLockInput(tx, client, userLock))) {
@@ -263,6 +341,27 @@ async function completeTimeoutReclaimFee(
         "CCC may have selected only AnyoneCanPay (or other) cells for fees. " +
         "Ensure the signer has a live capacity cell at the exact embedded User Lock.",
     );
+  }
+}
+
+/**
+ * Confirm the Intention outpoint is still unspent before building a reclaim.
+ * Stale IntentionCell values would otherwise produce a fee quote / broadcast
+ * that the node rejects. RPC errors from getCellLive propagate.
+ */
+async function requireLiveIntentionOutPoint(
+  client: ccc.Client,
+  intentionCell: IntentionCell,
+): Promise<void> {
+  const live = await client.getCellLive(
+    {
+      txHash: intentionCell.outPoint.txHash,
+      index: intentionCell.outPoint.index,
+    },
+    true,
+  );
+  if (!live) {
+    throw new Error(INTENTION_NOT_LIVE_ERROR);
   }
 }
 
@@ -297,6 +396,8 @@ async function buildTimeoutReclaimSkeleton(
   intentionCell: IntentionCell,
   extraCellDeps?: ccc.CellDepLike[],
 ): Promise<ccc.Transaction> {
+  await requireLiveIntentionOutPoint(client, intentionCell);
+
   const userLock = fromCkbScript(intentionCell.userLock);
 
   const tx = ccc.Transaction.from({

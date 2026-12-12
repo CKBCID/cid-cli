@@ -65,6 +65,23 @@ function withUserLockFeeCells(
   };
   client.getCellLive = async (outPoint: { txHash: string; index: number | bigint }) => {
     const index = Number(outPoint.index);
+    if (
+      outPoint.txHash === intention.outPoint.txHash &&
+      index === intention.outPoint.index
+    ) {
+      return ccc.Cell.from({
+        outPoint: { txHash: outPoint.txHash, index },
+        cellOutput: {
+          capacity: intention.capacity,
+          lock: ccc.Script.from({
+            codeHash: mockConfig.cidLock.codeHash,
+            hashType: mockConfig.cidLock.hashType,
+            args: "0x" + "42".repeat(40),
+          }),
+        },
+        outputData: "0x",
+      });
+    }
     if (outPoint.txHash === feeCell.outPoint.txHash && index === Number(feeCell.outPoint.index)) {
       return feeCell;
     }

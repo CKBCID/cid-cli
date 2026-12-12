@@ -874,7 +874,10 @@ function sortByAmountDesc(pool: UdtCandidate[]): UdtCandidate[] {
  * burying low-amount quads under descending DFS — but covers may use 0..k
  * cells above remNeeded/3 (three or more is common when needed ≪ MAX; the
  * old 2-high cap only holds near MAX where a third high overflows). Nested
- * calls with a >MAX/2 base use the same 0..k enumeration on the remainder.
+ * calls with a >MAX/2 base use the same enumeration on the remainder.
+ *
+ * highCount runs max→0 with per-phase budget slices so an all-lows phase of
+ * amount-valid but unfundable combinations cannot truncate before 3+ highs.
  *
  * An improvement pass (priorBestCount set) must not abort before a strictly
  * smaller cover is found or the search completes / hits the visit budget.
@@ -1040,6 +1043,11 @@ function findExactSizeCover(
     // k=4+: split on remNeeded/3 so near-half distractors do not dominate
     // descending DFS. Enumerate 0..k highs — not a hard cap of 2 (that only
     // holds near MAX; ordinary needed can use three+ cells > remNeeded/3).
+    //
+    // Search highCount from max→0 (all-lows last) with per-phase budget
+    // slices. Amount-valid but unfundable all-low combinations must not burn
+    // the shared visit budget before 3+ high covers run — same for nested
+    // exactOn(rest, k, [L]) when L > MAX/2.
     const baseSum = base.reduce((a, c) => a + c.amount, 0n);
     const remNeeded = needed - baseSum;
     if (remNeeded <= 0n) {
@@ -1050,12 +1058,50 @@ function findExactSizeCover(
       cells.filter((c) => c.amount > thirdCap && c.amount <= XUDT_AMOUNT_MAX),
     );
     const lows = cells.filter((c) => c.amount <= thirdCap);
+    // Capacity-rich lows first so a funding pad beats amount-only fillers.
+    const lowsForPick = topByCapacity(lows, lows.length);
 
-    const dfsLows = (
-      pool: UdtCandidate[],
+    let maxHighCount = 0;
+    {
+      let sum = 0n;
+      for (const h of highs) {
+        if (maxHighCount >= k) {
+          break;
+        }
+        if (baseSum + sum + h.amount > XUDT_AMOUNT_MAX) {
+          break;
+        }
+        sum += h.amount;
+        maxHighCount++;
+      }
+    }
+
+    const tickPhase = (
+      phaseCap: number,
+      phaseTruncated: { value: boolean },
+    ): boolean => {
+      visits++;
+      if (visits > visitBudget) {
+        truncated = true;
+        phaseTruncated.value = true;
+        return false;
+      }
+      if (visits > phaseCap) {
+        phaseTruncated.value = true;
+        return false;
+      }
+      return true;
+    };
+
+    const completeWithLows = (
       pick: number,
       prefix: UdtCandidate[],
+      phaseCap: number,
+      phaseTruncated: { value: boolean },
     ): void => {
+      if (phaseTruncated.value || state.best) {
+        return;
+      }
       if (pick <= 0) {
         const prefixSum = prefix.reduce((a, c) => a + c.amount, 0n);
         if (prefixSum >= needed && prefixSum <= XUDT_AMOUNT_MAX) {
@@ -1063,16 +1109,97 @@ function findExactSizeCover(
         }
         return;
       }
-      if (pick <= 3) {
-        exactOn(pool, pick, prefix);
+      if (pick === 1) {
+        for (const c of lowsForPick) {
+          if (!tickPhase(phaseCap, phaseTruncated)) {
+            return;
+          }
+          accept([...prefix, c]);
+          if (state.best) {
+            return;
+          }
+        }
         return;
       }
-      // Nested k≥4 on lows only (no further >rem/3 cells in this split).
-      const s = sortByAmountDesc(pool);
+      if (pick === 2) {
+        const s = sortByAmountAsc(lowsForPick);
+        let L = 0;
+        let R = s.length - 1;
+        const pSum = prefix.reduce((a, c) => a + c.amount, 0n);
+        while (L < R) {
+          if (!tickPhase(phaseCap, phaseTruncated)) {
+            return;
+          }
+          const total = pSum + s[L]!.amount + s[R]!.amount;
+          if (total > XUDT_AMOUNT_MAX) {
+            R--;
+            continue;
+          }
+          if (total < needed) {
+            L++;
+            continue;
+          }
+          for (let r = R; r > L; r--) {
+            if (!tickPhase(phaseCap, phaseTruncated)) {
+              return;
+            }
+            accept([...prefix, s[L]!, s[r]!]);
+            if (state.best) {
+              return;
+            }
+          }
+          L++;
+        }
+        return;
+      }
+      if (pick === 3) {
+        const s = sortByAmountAsc(lowsForPick);
+        const n = s.length;
+        const pSum = prefix.reduce((a, c) => a + c.amount, 0n);
+        for (let i = 0; i < n - 2; i++) {
+          let left = i + 1;
+          let right = n - 1;
+          while (left < right) {
+            if (!tickPhase(phaseCap, phaseTruncated)) {
+              return;
+            }
+            const ai = s[i]!;
+            const aL = s[left]!;
+            if (
+              pSum + ai.amount + aL.amount + s[left + 1]!.amount >
+              XUDT_AMOUNT_MAX
+            ) {
+              break;
+            }
+            const sum = pSum + ai.amount + aL.amount + s[right]!.amount;
+            if (sum > XUDT_AMOUNT_MAX) {
+              right--;
+              continue;
+            }
+            if (sum < needed) {
+              left++;
+              continue;
+            }
+            for (let r = right; r > left; r--) {
+              if (!tickPhase(phaseCap, phaseTruncated)) {
+                return;
+              }
+              accept([...prefix, ai, aL, s[r]!]);
+              if (state.best) {
+                return;
+              }
+            }
+            left++;
+          }
+        }
+        return;
+      }
+      // pick ≥ 4: lows only
+      const s = sortByAmountDesc(lowsForPick);
       const n = s.length;
       const chosen: UdtCandidate[] = [];
       const dfs = (start: number, sum: bigint): boolean => {
-        if (truncated) {
+        if (phaseTruncated.value || state.best) {
           return false;
         }
         if (chosen.length === pick) {
@@ -1080,7 +1207,7 @@ function findExactSizeCover(
           return true;
         }
         for (let i = start; i < n; i++) {
-          if (!budgeted()) {
+          if (!tickPhase(phaseCap, phaseTruncated)) {
             return false;
           }
           const c = s[i]!;
@@ -1110,13 +1237,7 @@ function findExactSizeCover(
             return false;
           }
           chosen.pop();
-          // Only stop early once a cover of this size exists — never because
-          // this is merely an improvement pass over a larger prior cover.
-          if (
-            chosen.length === 0 &&
-            visits > visitBudget / 10 &&
-            state.best
-          ) {
+          if (state.best) {
             return true;
           }
         }
@@ -1125,57 +1246,62 @@ function findExactSizeCover(
       dfs(0, prefix.reduce((a, c) => a + c.amount, 0n));
     };
 
-    // highCount = 0..min(k, max that fit under MAX); highs are ascending so
-    // smaller roots (MAX/3+ε, needed/3+ε) beat near-half distractors. Near MAX,
-    // three lightest highs often overflow — cap skips impossible 3+ counts.
-    let maxHighCount = 0;
-    {
-      let sum = 0n;
-      for (const h of highs) {
-        if (maxHighCount >= k) {
-          break;
+    for (let highCount = maxHighCount; highCount >= 0; highCount--) {
+      if (state.best) {
+        break;
+      }
+      if (visits >= visitBudget) {
+        truncated = true;
+        break;
+      }
+      const phasesLeft = highCount + 1;
+      const remaining = visitBudget - visits;
+      const phaseCap =
+        visits + Math.max(100_000, Math.floor(remaining / phasesLeft));
+      const phaseTruncated = { value: false };
+      const highCombo: UdtCandidate[] = [];
+
+      const walk = (start: number, picked: number, highSum: bigint): void => {
+        if (phaseTruncated.value || state.best) {
+          return;
         }
-        if (baseSum + sum + h.amount > XUDT_AMOUNT_MAX) {
-          break;
+        if (picked === highCount) {
+          const fromLows = k - highCount;
+          if (lowsForPick.length >= fromLows) {
+            completeWithLows(
+              fromLows,
+              [...base, ...highCombo],
+              phaseCap,
+              phaseTruncated,
+            );
+          }
+          return;
         }
-        sum += h.amount;
-        maxHighCount++;
+        for (let i = start; i < highs.length; i++) {
+          if (phaseTruncated.value || state.best) {
+            return;
+          }
+          const h = highs[i]!;
+          const nextSum = highSum + h.amount;
+          if (baseSum + nextSum > XUDT_AMOUNT_MAX) {
+            continue;
+          }
+          highCombo.push(h);
+          walk(i + 1, picked + 1, nextSum);
+          highCombo.pop();
+        }
+      };
+      walk(0, 0, 0n);
+
+      // Soft phase cap must not stick as global truncation — later high
+      // counts still need to run.
+      if (visits <= visitBudget) {
+        truncated = false;
+      }
+      if (state.best) {
+        break;
       }
     }
-    const highCombo: UdtCandidate[] = [];
-    const walkHighs = (start: number, highSum: bigint): void => {
-      if (truncated) {
-        return;
-      }
-      const highCount = highCombo.length;
-      if (highCount > maxHighCount) {
-        return;
-      }
-      const fromLows = k - highCount;
-      if (lows.length >= fromLows) {
-        dfsLows(lows, fromLows, [...base, ...highCombo]);
-        if (state.best && visits > visitBudget / 10) {
-          return;
-        }
-      }
-      if (highCount === maxHighCount) {
-        return;
-      }
-      for (let i = start; i < highs.length; i++) {
-        if (truncated || (state.best && visits > visitBudget / 10)) {
-          return;
-        }
-        const h = highs[i]!;
-        const nextSum = highSum + h.amount;
-        if (baseSum + nextSum > XUDT_AMOUNT_MAX) {
-          continue;
-        }
-        highCombo.push(h);
-        walkHighs(i + 1, nextSum);
-        highCombo.pop();
-      }
-    };
-    walkHighs(0, 0n);
   };
 
   // (1) covers with no cell > MAX/2.

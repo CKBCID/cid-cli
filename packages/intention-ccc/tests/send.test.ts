@@ -3013,6 +3013,173 @@ describe("estimateIntentionCost adaptive collection", () => {
     }
   });
 
+  it("finds a 4-cell cover with three cells above needed/3 for ordinary amounts", async () => {
+    // needed/3 high/low split must allow 3+ highs when needed ≪ MAX. Three
+    // 33334 cells are each > 100000/3; with an amount-1 pad they form the only
+    // size-4 cover. A hard 2-high cap previously fell through to 22 inputs.
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const needed = 100000n;
+    const highAmount = 33334n;
+    expect(highAmount > needed / 3n).toBe(true);
+    expect(3n * highAmount + 1n).toBeGreaterThanOrEqual(needed);
+
+    const highs = [0, 1, 2].map((i) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" +
+            "e" +
+            i.toString(16) +
+            "0".repeat(62)).slice(0, 66) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 500_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(highAmount, 16)),
+      }),
+    );
+    const pad = ccc.Cell.from({
+      outPoint: {
+        txHash: ("0x" + "f0" + "0".repeat(62)).slice(0, 66) as `0x${string}`,
+        index: 0,
+      },
+      cellOutput: { capacity: 20_000_00000000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(1n, 16)),
+    });
+    const equals = Array.from({ length: 40 }, (_, i) => {
+      const hex = (i + 1).toString(16).padStart(3, "0");
+      return ccc.Cell.from({
+        outPoint: {
+          txHash: ("0x" + hex.repeat(22)).slice(0, 66) as `0x${string}`,
+          index: 0,
+        },
+        cellOutput: { capacity: 400_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(10000n, 16)),
+      });
+    });
+    const plainCkb = ccc.Cell.from({
+      outPoint: {
+        txHash: ("0x" + "ee" + "0".repeat(62)).slice(0, 66) as `0x${string}`,
+        index: 0,
+      },
+      cellOutput: { capacity: 3000_00000000n, lock },
+      outputData: "0x",
+    });
+    const intentionCapacity = 14_000_00000000n;
+    const smallCover = [...highs, pad];
+
+    // Highs + pad alone still uses 4 inputs.
+    {
+      const cells = [...smallCover, plainCkb];
+      const { signer, client } = createFundingSigner({
+        cells,
+        findCellsYield: cells,
+      });
+      const xUdt = { typeScript: xUdtType, amount: needed };
+      let builtTx: ccc.Transaction | undefined;
+      const sendSigner = {
+        ...signer,
+        client,
+        async sendTransaction(txLike: ccc.TransactionLike) {
+          builtTx = ccc.Transaction.from(txLike);
+          return "0x" + "aa".repeat(32);
+        },
+      } as unknown as ccc.Signer;
+      await expect(
+        sendIntention(
+          sendSigner,
+          mockConfig,
+          processTypeHash,
+          payload,
+          intentionCapacity,
+          xUdt,
+          1000n,
+        ),
+      ).resolves.toBeDefined();
+      expect(
+        builtTx!.inputs.filter((i) =>
+          smallCover.some((c) => c.outPoint.txHash === i.previousOutput.txHash),
+        ),
+      ).toHaveLength(4);
+    }
+
+    for (const allCells of [
+      [...highs, pad, ...equals, plainCkb],
+      [...equals, ...highs, pad, plainCkb],
+      [...equals, pad, ...highs, plainCkb],
+    ]) {
+      const { signer, client } = createFundingSigner({
+        cells: allCells,
+        findCellsYield: allCells,
+      });
+      const xUdt = { typeScript: xUdtType, amount: needed };
+      let builtTx: ccc.Transaction | undefined;
+      const sendSigner = {
+        ...signer,
+        client,
+        async sendTransaction(txLike: ccc.TransactionLike) {
+          builtTx = ccc.Transaction.from(txLike);
+          return "0x" + "aa".repeat(32);
+        },
+      } as unknown as ccc.Signer;
+
+      const started = Date.now();
+      const estimate = await estimateIntentionCost(
+        signer,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      );
+      await expect(
+        sendIntention(
+          sendSigner,
+          mockConfig,
+          processTypeHash,
+          payload,
+          intentionCapacity,
+          xUdt,
+          1000n,
+        ),
+      ).resolves.toBeDefined();
+      expect(Date.now() - started).toBeLessThan(5000);
+
+      const udtInputs = builtTx!.inputs.filter((i) =>
+        [...highs, pad, ...equals].some(
+          (c) => c.outPoint.txHash === i.previousOutput.txHash,
+        ),
+      );
+      expect(udtInputs.length).toBe(4);
+      for (const h of highs) {
+        expect(
+          udtInputs.some((i) => i.previousOutput.txHash === h.outPoint.txHash),
+        ).toBe(true);
+      }
+      expect(
+        udtInputs.some((i) => i.previousOutput.txHash === pad.outPoint.txHash),
+      ).toBe(true);
+      const inputSum = await builtTx!.getInputsUdtBalance(
+        client as unknown as ccc.Client,
+        xUdtType,
+      );
+      expect(inputSum).toBeGreaterThanOrEqual(needed);
+      expect(inputSum).toBeLessThanOrEqual(XUDT_AMOUNT_MAX);
+      expect(estimate).toBe(
+        intentionCapacity +
+          (await builtTx!.getFee(client as unknown as ccc.Client)),
+      );
+    }
+  });
+
   it("finds a 4-cell MAX cover in both cell orders for both quad shapes", async () => {
     // Pads-first previously let CCC select only pads+distractors; an inconclusive
     // search on that partial set threw before the full pool (with the mixed

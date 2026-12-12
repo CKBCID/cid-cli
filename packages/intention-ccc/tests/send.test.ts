@@ -1779,6 +1779,163 @@ describe("estimateIntentionCost adaptive collection", () => {
     );
   });
 
+  it("DFS capacity search extends past amount-only covers when n > 20", async () => {
+    // Three 40/130 cells cover amount but not capacity; a fourth 40/300 makes
+    // the set fundable. Seventeen MAX-10 distractors force the n>20 DFS path.
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const useful = [0, 1, 2].map((i) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32),
+          index: 0,
+        },
+        cellOutput: { capacity: 130_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(40n, 16)),
+      }),
+    );
+    const rich = ccc.Cell.from({
+      outPoint: { txHash: "0x" + "04".repeat(32), index: 0 },
+      cellOutput: { capacity: 300_00000000n, lock, type: xUdtType },
+      outputData: ccc.hexFrom(ccc.numLeToBytes(40n, 16)),
+    });
+    const distractors = Array.from({ length: 17 }, (_, i) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: "0x" + (i + 5).toString(16).padStart(2, "0").repeat(32),
+          index: 0,
+        },
+        cellOutput: { capacity: 200_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(XUDT_AMOUNT_MAX - 10n, 16)),
+      }),
+    );
+    const intentionCapacity = 500_00000000n;
+    const allCells = [...useful, rich, ...distractors];
+    expect(allCells.length).toBe(21);
+
+    const { signer, client } = createFundingSigner({
+      cells: allCells,
+      findCellsYield: allCells,
+    });
+
+    const xUdt = { typeScript: xUdtType, amount: 100n };
+    let builtTx: ccc.Transaction | undefined;
+    const sendSigner = {
+      ...signer,
+      client,
+      async sendTransaction(txLike: ccc.TransactionLike) {
+        builtTx = ccc.Transaction.from(txLike);
+        return "0x" + "aa".repeat(32);
+      },
+    } as unknown as ccc.Signer;
+
+    const estimate = await estimateIntentionCost(
+      signer,
+      mockConfig,
+      processTypeHash,
+      payload,
+      intentionCapacity,
+      xUdt,
+      1000n,
+    );
+    await expect(
+      sendIntention(
+        sendSigner,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      ),
+    ).resolves.toBeDefined();
+
+    expect(builtTx).toBeDefined();
+    expect(
+      builtTx!.inputs.some((i) => i.previousOutput.txHash === rich.outPoint.txHash),
+    ).toBe(true);
+    for (const u of useful) {
+      expect(
+        builtTx!.inputs.some((i) => i.previousOutput.txHash === u.outPoint.txHash),
+      ).toBe(true);
+    }
+    expect(
+      builtTx!.inputs.some((i) =>
+        distractors.some((d) => d.outPoint.txHash === i.previousOutput.txHash),
+      ),
+    ).toBe(false);
+    expect(estimate).toBe(
+      intentionCapacity + (await builtTx!.getFee(client as unknown as ccc.Client)),
+    );
+  });
+
+  it("bounds search time when capacity funding is proven impossible", async () => {
+    // 25 amount-1 cells can cover needed=20, but total CKB cannot fund the
+    // Intention — must fail quickly without exploring tens of millions of nodes.
+    // Note: CCC raises tiny capacities to occupied minimum (~124 CKB for xUDT).
+    const lock = ccc.Script.from({
+      codeHash: "0x" + "11".repeat(32),
+      hashType: "type",
+      args: "0xaabb",
+    });
+    const xUdtType = ccc.Script.from({
+      codeHash: XUDT_CODE_HASH,
+      hashType: "data1",
+      args: "0x" + "77".repeat(32),
+    });
+    const cells = Array.from({ length: 25 }, (_, i) =>
+      ccc.Cell.from({
+        outPoint: {
+          txHash: "0x" + (i + 1).toString(16).padStart(2, "0").repeat(32),
+          index: 0,
+        },
+        cellOutput: { capacity: 144_00000000n, lock, type: xUdtType },
+        outputData: ccc.hexFrom(ccc.numLeToBytes(1n, 16)),
+      }),
+    );
+    // Far above 25 * ~144 CKB so total UDT capacity cannot fund even without change.
+    const intentionCapacity = 50_000_00000000n;
+
+    const { signer } = createFundingSigner({
+      cells,
+      findCellsYield: cells,
+    });
+    const xUdt = { typeScript: xUdtType, amount: 20n };
+
+    const started = Date.now();
+    await expect(
+      estimateIntentionCost(
+        signer,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      sendIntention(
+        signer,
+        mockConfig,
+        processTypeHash,
+        payload,
+        intentionCapacity,
+        xUdt,
+        1000n,
+      ),
+    ).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   it("binds getter-returned methods to the original signer for fee completion", async () => {
     const lock = ccc.Script.from({
       codeHash: "0x" + "11".repeat(32),

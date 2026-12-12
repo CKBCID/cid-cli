@@ -536,8 +536,34 @@ function isBetterFundableCover(a: CoverScore, b: CoverScore): boolean {
 }
 
 /**
+ * Cells that can appear in a multi-cell u128 cover (combine with at least one
+ * other candidate without exceeding MAX). Near-MAX distractors that only work
+ * alone are excluded from 3+ search — singles/pairs already handled them.
+ */
+function multiJoinableCandidates(candidates: UdtCandidate[]): UdtCandidate[] {
+  return candidates.filter((c, i) => {
+    for (let j = 0; j < candidates.length; j++) {
+      if (i === j) {
+        continue;
+      }
+      if (c.amount + candidates[j]!.amount <= XUDT_AMOUNT_MAX) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+/** Soft visit budget for DFS; exceeded → fallback without claiming impossibility. */
+const UDT_DFS_VISIT_BUDGET = 500_000;
+/** Harder complete-phase budget when the soft DFS search is inconclusive. */
+const UDT_DFS_COMPLETE_BUDGET = 5_000_000;
+
+/**
  * Find a minimum-count u128-valid cover of 3+ cells. Exhaustive for n≤20;
- * ascending-amount DFS otherwise (avoids near-MAX greedy traps).
+ * ascending-amount DFS otherwise (avoids near-MAX greedy traps). When a
+ * capacity predicate is present, amount-only hits that fail the predicate
+ * keep extending so a longer fundable superset can be found.
  */
 function findMinCountValidCover(
   candidates: UdtCandidate[],
@@ -545,23 +571,50 @@ function findMinCountValidCover(
   preferredKeys: Set<string>,
   predicate?: (subset: UdtCandidate[]) => boolean,
 ): UdtCandidate[] | null {
-  if (candidates.length < 3) {
+  const pool = multiJoinableCandidates(candidates);
+  if (pool.length < 3) {
     return null;
   }
-  if (candidates.length <= 20) {
+  if (pool.length <= 20) {
     return exhaustiveMinCountValidCover(
-      candidates,
+      pool,
       needed,
       preferredKeys,
       predicate,
     );
   }
-  return dfsMinCountValidCover(
-    candidates,
+  const soft = dfsMinCountValidCover(
+    pool,
     needed,
     preferredKeys,
     predicate,
+    UDT_DFS_VISIT_BUDGET,
   );
+  if (soft.subset) {
+    return soft.subset;
+  }
+  if (soft.completed) {
+    // Full DFS finished with no cover — proven for this pool
+    return null;
+  }
+  // Soft budget exhausted without an answer: finish with a higher-limit search
+  // (still not a false "unable to select" from a partial walk).
+  if (pool.length <= 24) {
+    return exhaustiveMinCountValidCover(
+      pool,
+      needed,
+      preferredKeys,
+      predicate,
+    );
+  }
+  const hard = dfsMinCountValidCover(
+    pool,
+    needed,
+    preferredKeys,
+    predicate,
+    UDT_DFS_COMPLETE_BUDGET,
+  );
+  return hard.subset;
 }
 
 function exhaustiveMinCountValidCover(
@@ -605,29 +658,55 @@ function exhaustiveMinCountValidCover(
   return best?.subset ?? null;
 }
 
+type DfsCoverResult = {
+  subset: UdtCandidate[] | null;
+  /** True when the walk finished within the visit budget (absence is proven). */
+  completed: boolean;
+};
+
 /**
  * DFS over candidates sorted by ascending amount so near-MAX cells are tried
  * later and cannot block a multi-small-cell cover.
+ *
+ * When `predicate` fails on an amount-covering subset, the search keeps adding
+ * cells (a longer fundable superset may exist). It stops extending only after
+ * the predicate succeeds, or when there is no predicate.
  */
 function dfsMinCountValidCover(
   candidates: UdtCandidate[],
   needed: bigint,
   preferredKeys: Set<string>,
-  predicate?: (subset: UdtCandidate[]) => boolean,
-): UdtCandidate[] | null {
+  predicate: ((subset: UdtCandidate[]) => boolean) | undefined,
+  visitBudget: number,
+): DfsCoverResult {
   const order = [...candidates].sort((a, b) =>
     a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0,
   );
   // Holder so closure assignments stay visible to TypeScript after DFS returns.
-  const state: { best: CoverScore | null } = { best: null };
+  const state: {
+    best: CoverScore | null;
+    visits: number;
+    truncated: boolean;
+  } = { best: null, visits: 0, truncated: false };
   const current: UdtCandidate[] = [];
 
   const dfs = (start: number, sum: bigint): void => {
+    if (state.truncated) {
+      return;
+    }
+    state.visits++;
+    if (state.visits > visitBudget) {
+      state.truncated = true;
+      return;
+    }
     if (state.best && current.length >= state.best.count) {
       return;
     }
-    if (sum >= needed && sum <= XUDT_AMOUNT_MAX) {
-      if (!predicate || predicate(current)) {
+
+    const amountCovered = sum >= needed && sum <= XUDT_AMOUNT_MAX;
+    if (amountCovered) {
+      const predOk = !predicate || predicate(current);
+      if (predOk) {
         const score = scoreCover([...current], preferredKeys);
         if (
           !state.best ||
@@ -637,18 +716,33 @@ function dfsMinCountValidCover(
         ) {
           state.best = score;
         }
+        // Predicate satisfied (or none): longer supersets have more cells and
+        // cannot improve the minimum-count objective.
+        return;
       }
-      // Longer subsets cannot beat this min-count cover.
-      return;
+      // Amount covered but capacity/funding predicate failed — keep extending
+      // while the aggregate stays within u128.
     }
+
     for (let i = start; i < order.length; i++) {
+      if (state.truncated) {
+        return;
+      }
       const c = order[i]!;
       const next = sum + c.amount;
       if (next > XUDT_AMOUNT_MAX) {
         continue;
       }
-      if (state.best && current.length + 1 >= state.best.count && next < needed) {
+      if (
+        state.best &&
+        current.length + 1 >= state.best.count &&
+        next < needed
+      ) {
         continue;
+      }
+      // Once we already have a best count, skip extensions that cannot beat it
+      if (state.best && current.length >= state.best.count) {
+        return;
       }
       current.push(c);
       dfs(i + 1, next);
@@ -657,7 +751,10 @@ function dfsMinCountValidCover(
   };
 
   dfs(0, 0n);
-  return state.best?.subset ?? null;
+  return {
+    subset: state.best?.subset ?? null,
+    completed: !state.truncated,
+  };
 }
 
 /**
@@ -681,6 +778,13 @@ function findCapacitySufficientUdtSubset(
       changeOccupied,
       plainCkb,
     );
+
+  // Proven impossible even with an exact (no-change) cover — avoid huge DFS.
+  const totalCap = sumUdtCapacities(candidates);
+  const requiredNoChange = intentionCapacity + UDT_FUNDING_FEE_PAD;
+  if (totalCap + plainCkb < requiredNoChange) {
+    return null;
+  }
 
   const singles = candidates.filter(
     (c) => c.amount >= needed && c.amount <= XUDT_AMOUNT_MAX && funds([c]),

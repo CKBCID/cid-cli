@@ -7,7 +7,7 @@ import { createProcessState } from "../ckb/state-tx.js";
 import { ensureCkbCli } from "../ckb/ckb-cli.js";
 import { findStoredStateOptional, loadStateTypeIdStore } from "../ckb/state-store.js";
 import { CkbRpc } from "../ckb/rpc.js";
-import { scriptHash, typeIdScript } from "../ckb/type-id.js";
+import { lookupProcessStateCell } from "../ckb/state-lookup.js";
 import { ckbCliHome, stateTypeIdStorePath } from "../ckb/ckb-cli-home.js";
 
 function asNetwork(value: string | undefined): NetworkName | undefined {
@@ -113,33 +113,22 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         /* show still queries the stored/default network RPC */
       }
       const rpc = new CkbRpc(rpcUrl);
-      const type = typeIdScript(typeIdArgs);
-      const typeId = stored?.typeId ?? scriptHash(type);
-      let page;
+      let hit;
       try {
-        page = await rpc.getCells(
-          {
-            script: {
-              code_hash: type.codeHash,
-              hash_type: type.hashType,
-              args: type.args,
-            },
-            script_type: "type",
-          },
-          "asc",
-          "0x10",
-        );
+        hit = await lookupProcessStateCell(rpc, stored?.typeIdArgs ?? typeIdArgs);
       } catch (err) {
+        if (err instanceof CliError) {
+          throw err;
+        }
         throw new CliError(
-          `indexer get_cells failed while looking up state Type ID ${typeId}: ${
+          `indexer get_cells failed while looking up state Type ID ${stored?.typeId ?? typeIdArgs}: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
       }
-      const cell = page.objects[0];
-      if (!cell) {
-        throw new CliError(`no live cell for Process Type ID ${typeId}`);
-      }
+      const cell = hit.cell;
+      const typeId = stored?.typeId ?? hit.typeId;
+      typeIdArgs = stored?.typeIdArgs ?? hit.typeIdArgs;
       const human = [
         `Process state ${typeId}`,
         `  network:   ${network}`,

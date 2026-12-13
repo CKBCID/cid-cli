@@ -48,24 +48,26 @@ export function buildAllContracts(cwd: string): {
 
   const needPrepare = !rustupHasRiscvTarget();
   const results: BuildCrateResult[] = [];
+  let riscvPrepared = false;
 
   for (const makefile of makefiles) {
     const crateDir = crateDirForMakefile(makefile);
     const crate = relative(join(cwd, "contracts"), crateDir) || crateDir;
     let prepared = false;
-    if (needPrepare && results.every((r) => !r.prepared)) {
+    if (needPrepare && !riscvPrepared) {
       const prep = runCommandInherit("make", ["-C", crateDir, "prepare"], { cwd });
-      prepared = true;
       if (prep.status !== 0) {
         results.push({
           crate,
           makefile,
           ok: false,
-          prepared,
+          prepared: false,
           detail: "make prepare failed (riscv64imac-unknown-none-elf)",
         });
         continue;
       }
+      riscvPrepared = true;
+      prepared = true;
     }
     const build = runCommandInherit("make", ["-C", crateDir, "build"], { cwd });
     results.push({

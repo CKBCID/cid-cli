@@ -10,6 +10,7 @@ use ckb_vm::{
     Bytes, CoreMachine, DefaultCoreMachine, DefaultMachineBuilder, Error as VmError, Memory,
     Register, SparseMemory, SupportMachine, Syscalls, ISA_A, ISA_B, ISA_IMC, ISA_MOP,
 };
+use std::collections::HashSet;
 use std::os::raw::{c_char, c_int, c_uchar};
 use std::slice;
 use std::sync::{Arc, Mutex};
@@ -33,6 +34,9 @@ struct SsriSyscalls {
     input: Arc<Mutex<Vec<u8>>>,
     output: Arc<Mutex<Vec<u8>>>,
     exit_code: Arc<Mutex<Option<i8>>>,
+    next_fd: Arc<Mutex<u64>>,
+    /// Write ends from `syscalls::pipe()` (`cinnabar_main!` SSRI return path).
+    pipe_write_fds: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl SsriSyscalls {
@@ -41,7 +45,14 @@ impl SsriSyscalls {
             input: Arc::new(Mutex::new(input)),
             output: Arc::new(Mutex::new(Vec::new())),
             exit_code: Arc::new(Mutex::new(None)),
+            // 0/1/2 are stdin/stdout/stderr; ckb-std pipes start above those.
+            next_fd: Arc::new(Mutex::new(3)),
+            pipe_write_fds: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    fn is_output_fd(&self, fd: u64) -> bool {
+        fd == 1 || self.pipe_write_fds.lock().unwrap().contains(&fd)
     }
 }
 
@@ -82,7 +93,7 @@ impl<Mac: SupportMachine> Syscalls<Mac> for SsriSyscalls {
                 let fd = machine.registers()[A0].to_u64();
                 let buf_addr = machine.registers()[A1].to_u64();
                 let len = machine.registers()[A2].to_u64();
-                if fd == 1 {
+                if self.is_output_fd(fd) {
                     let buf = machine.memory_mut().load_bytes(buf_addr, len)?;
                     append_capped(&mut self.output.lock().unwrap(), &buf)?;
                 }
@@ -96,7 +107,7 @@ impl<Mac: SupportMachine> Syscalls<Mac> for SsriSyscalls {
                 let len_bytes = machine.memory_mut().load_bytes(len_ptr, 8)?;
                 let len = u64::from_le_bytes(len_bytes.as_ref().try_into().unwrap());
                 let data = machine.memory_mut().load_bytes(buf_ptr, len)?;
-                if fd == 1 {
+                if self.is_output_fd(fd) {
                     append_capped(&mut self.output.lock().unwrap(), &data)?;
                 }
                 machine
@@ -128,7 +139,24 @@ impl<Mac: SupportMachine> Syscalls<Mac> for SsriSyscalls {
                 machine.set_register(A0, Mac::REG::from_u64(0));
                 Ok(true)
             }
-            SYS_PIPE | SYS_CLOSE | SYS_DEBUG | SYS_INHERITED_FDS => {
+            SYS_PIPE => {
+                // ckb-std `syscalls::pipe()`: A0 points at `[u64; 2]` (read_fd, write_fd).
+                // `cinnabar_main!` then `write(pipe.1, ssri_bytes)`.
+                let fds_ptr = machine.registers()[A0].to_u64();
+                let mut next = self.next_fd.lock().unwrap();
+                let read_fd = *next;
+                let write_fd = *next + 1;
+                *next += 2;
+                drop(next);
+                self.pipe_write_fds.lock().unwrap().insert(write_fd);
+                let mut pair = [0u8; 16];
+                pair[..8].copy_from_slice(&read_fd.to_le_bytes());
+                pair[8..].copy_from_slice(&write_fd.to_le_bytes());
+                machine.memory_mut().store_bytes(fds_ptr, &pair)?;
+                machine.set_register(A0, Mac::REG::from_u64(0));
+                Ok(true)
+            }
+            SYS_CLOSE | SYS_DEBUG | SYS_INHERITED_FDS => {
                 machine.set_register(A0, Mac::REG::from_u64(0));
                 Ok(true)
             }
@@ -265,5 +293,16 @@ mod tests {
         .expect("fixture ELF");
         let out = call_ssri_method(&elf, "Process.init_state", b"salt-bytes").expect("vm");
         assert_eq!(out, b"salt-bytes");
+    }
+
+    #[test]
+    fn cinnabar_pipe_return_is_captured() {
+        let elf = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/ssri_cinnabar_pipe.elf"
+        ))
+        .expect("cinnabar pipe fixture ELF");
+        let out = call_ssri_method(&elf, "Process.init_state", b"ignored-salt").expect("vm");
+        assert_eq!(out, b"non-empty-init-state");
     }
 }

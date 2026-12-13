@@ -14,6 +14,7 @@ import {
 } from "../src/tools.js";
 import { executeProcessInitState, PROCESS_INIT_STATE } from "../src/ckb/ssri-vm.js";
 import { resolveNativeSsriLib } from "../src/ckb/native-ssri.js";
+import { scriptHash, typeIdScript } from "../src/ckb/type-id.js";
 import { createProcessState } from "../src/ckb/state-tx.js";
 import { appendStateTypeId } from "../src/ckb/state-store.js";
 import { startSequencerForeground } from "../src/sequencer/daemon.js";
@@ -113,6 +114,17 @@ describe("embedded CKB-VM Process.init_state", () => {
     const out = await executeProcessInitState(elf, salt);
     expect(Buffer.from(out).toString("utf8")).toBe("instance-salt");
     expect(PROCESS_INIT_STATE).toBe("Process.init_state");
+  });
+
+  it("captures cinnabar_main! pipe()+write(pipe.1) SSRI return bytes", async () => {
+    const elfPath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      "fixtures",
+      "ssri_cinnabar_pipe.elf",
+    );
+    const elf = new Uint8Array(readFileSync(elfPath));
+    const out = await executeProcessInitState(elf, new TextEncoder().encode("salt"));
+    expect(Buffer.from(out).toString("utf8")).toBe("non-empty-init-state");
   });
 });
 
@@ -231,6 +243,68 @@ describe("state show on-chain lookup", () => {
     const body = calls[0] as { method: string; params: Array<{ script: { args: string } }> };
     expect(body.method).toBe("get_cells");
     expect(body.params[0]?.script.args).toBe(typeArgs);
+  });
+
+  it("looks up an unstored Process Type ID by TYPE_ID script hash", async () => {
+    process.env.CKB_CLI_HOME = tempDir();
+    const typeArgs = `0x${"ab".repeat(32)}`;
+    const type = typeIdScript(typeArgs);
+    const typeId = scriptHash(type);
+    expect(typeId).not.toBe(typeArgs);
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ args?: string; mode?: string }> = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        params: Array<{ script?: { args?: string }; script_search_mode?: string }>;
+      };
+      const search = body.params[0];
+      calls.push({ args: search?.script?.args, mode: search?.script_search_mode });
+      const empty = {
+        jsonrpc: "2.0",
+        id: 1,
+        result: { objects: [] },
+      };
+      const hit = {
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          objects: [
+            {
+              out_point: { tx_hash: `0x${"11".repeat(32)}`, index: "0x0" },
+              output: {
+                capacity: "0x1",
+                lock: { code_hash: `0x${"22".repeat(32)}`, hash_type: "type", args: "0x" },
+                type: {
+                  code_hash: type.codeHash,
+                  hash_type: type.hashType,
+                  args: typeArgs,
+                },
+              },
+              output_data: "0xbeef",
+            },
+          ],
+        },
+      };
+      const usingHashAsArgs = search?.script?.args?.toLowerCase() === typeId.toLowerCase();
+      const payload = usingHashAsArgs ? empty : hit;
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    const cap = captureStdout();
+    try {
+      await program().parseAsync(["node", "cid", "--json", "state", "show", typeId]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    const payload = JSON.parse(cap.restore());
+    expect(payload.stored).toBe(false);
+    expect(payload.typeId.toLowerCase()).toBe(typeId.toLowerCase());
+    expect(payload.typeIdArgs.toLowerCase()).toBe(typeArgs.toLowerCase());
+    expect(payload.data).toBe("0xbeef");
+    expect(calls.some((c) => c.args?.toLowerCase() === typeId.toLowerCase())).toBe(true);
+    expect(calls.some((c) => c.mode === "prefix" || c.args === "0x")).toBe(true);
   });
 
   it("uses the stored network unless --network is passed", async () => {

@@ -184,6 +184,45 @@ describe("cid process build", () => {
     expect(payload.results.filter((r: { ok: boolean }) => !r.ok)).toHaveLength(1);
     expect(calls.some((c) => c.includes("contracts/ok") || c.includes("contracts/bad"))).toBe(true);
   });
+
+  it("retries make prepare on later crates if an earlier prepare failed", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "contracts", "aaa"), { recursive: true });
+    mkdirSync(join(dir, "contracts", "zzz"), { recursive: true });
+    writeFileSync(join(dir, "contracts", "aaa", "Makefile"), "build:\n\ttrue\n");
+    writeFileSync(join(dir, "contracts", "zzz", "Makefile"), "prepare:\n\ttrue\nbuild:\n\ttrue\n");
+    process.chdir(dir);
+
+    const calls: string[] = [];
+    setSpawnFn((file, args) => {
+      calls.push([file, ...args].join(" "));
+      if (file === "rustup") {
+        return { status: 0, stdout: "x86_64-unknown-linux-gnu\n", stderr: "" };
+      }
+      if (file === "make" && args.includes("prepare") && args.includes(join(dir, "contracts", "aaa"))) {
+        return { status: 1, stdout: "", stderr: "No rule to make target 'prepare'" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    });
+
+    const cap = captureStdout();
+    let err: unknown;
+    try {
+      await program().parseAsync(["node", "cid", "--json", "process", "build"]);
+    } catch (e) {
+      err = e;
+    }
+    const out = cap.restore();
+    expect(err).toMatchObject({ message: expect.stringContaining("one or more contracts failed") });
+    const payload = JSON.parse(out);
+    expect(payload.results).toHaveLength(2);
+    const prepareCalls = calls.filter((c) => c.includes("prepare"));
+    expect(prepareCalls.some((c) => c.includes("contracts/aaa"))).toBe(true);
+    expect(prepareCalls.some((c) => c.includes("contracts/zzz"))).toBe(true);
+    const zzz = payload.results.find((r: { crate: string }) => r.crate === "zzz");
+    expect(zzz.ok).toBe(true);
+    expect(zzz.prepared).toBe(true);
+  });
 });
 
 describe("cid process deploy / migrate required args", () => {

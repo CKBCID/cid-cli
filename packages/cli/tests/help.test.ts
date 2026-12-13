@@ -64,6 +64,13 @@ describe("cid help surface", () => {
     for (const name of ["new", "init", "build", "deploy", "migrate", "list"]) {
       expect(out).toContain(name);
     }
+    expect(out).toMatch(/Scaffold a generic CID Process project/i);
+  });
+
+  it("documents process new overwrite refusal", () => {
+    const out = helpText(["process", "new", "--help"]);
+    expect(out).toContain("--dir");
+    expect(out).toMatch(/non-empty/i);
   });
 
   it("lists intention subcommands", () => {

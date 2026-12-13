@@ -1,44 +1,6 @@
 import { Command } from "commander";
 import { notImplemented } from "../util.js";
 
-export function registerProcessCommands(parent: Command): void {
-  const processCmd = parent
-    .command("process")
-    .description("Process lifecycle (scaffold / build / deploy) — mostly stubbed in v1");
-
-  processCmd
-    .command("new")
-    .argument("<name>", "process package name")
-    .description("Scaffold a new Process project")
-    .action(() => notImplemented("cid process new"));
-
-  processCmd
-    .command("init")
-    .description("Initialize Process metadata in the current directory")
-    .action(() => notImplemented("cid process init"));
-
-  processCmd
-    .command("build")
-    .description("Build Process artifacts")
-    .action(() => notImplemented("cid process build"));
-
-  processCmd
-    .command("deploy")
-    .description("Deploy Process (default dry-run; --broadcast sends on-chain)")
-    .option("--broadcast", "actually broadcast (default is dry-run)", false)
-    .action(() => notImplemented("cid process deploy"));
-
-  processCmd
-    .command("migrate")
-    .description("Migrate a Process code cell in place")
-    .action(() => notImplemented("cid process migrate"));
-
-  processCmd
-    .command("list")
-    .description("List known Processes")
-    .action(() => notImplemented("cid process list"));
-}
-
 export function registerStateCommands(parent: Command): void {
   const state = parent.command("state").description("Process state cell helpers — stubbed in v1");
 

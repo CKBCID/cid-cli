@@ -1,8 +1,8 @@
 import { Command } from "commander";
 import { registerDoctorCommand } from "./commands/doctor.js";
 import { registerIntentionCommands } from "./commands/intention.js";
+import { registerProcessCommands } from "./commands/process.js";
 import {
-  registerProcessCommands,
   registerRegisterCommands,
   registerSequencerCommands,
   registerStateCommands,
@@ -38,7 +38,7 @@ export function buildProgram(): Command {
     };
   };
 
-  registerProcessCommands(program);
+  registerProcessCommands(program, getGlobals);
   registerStateCommands(program);
   registerSequencerCommands(program);
   registerRegisterCommands(program);

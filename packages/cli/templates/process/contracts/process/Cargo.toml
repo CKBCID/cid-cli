@@ -1,0 +1,21 @@
+[package]
+name = "{{CONTRACT_CRATE}}"
+version = "0.1.0"
+edition = "2021"
+description = "CID Process lock + SSRI handlers (scaffolded from cid_process_example)"
+publish = false
+
+[[bin]]
+name = "{{CONTRACT_CRATE}}"
+path = "src/main.rs"
+
+[dependencies]
+ckb-std = "1.1.0"
+ckb-cinnabar-verifier = { workspace = true }
+cid-protocol = { workspace = true }
+{{POLICY_PACKAGE}} = { path = "../../crates/{{POLICY_PACKAGE}}" }
+cid-intention-filter = { workspace = true }
+ckb-ssri-std = { workspace = true }
+
+[features]
+default = []

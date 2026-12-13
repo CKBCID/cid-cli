@@ -13,7 +13,7 @@ This tree was scaffolded by `cid process new` from the generic example Process i
 |------|------|
 | `contracts/{{CONTRACT_CRATE}}/` | On-chain Process **lock** binary + SSRI handlers |
 | `contracts/{{CONTRACT_CRATE}}/src/main.rs` | `cinnabar_main!` entry: Verify root + SSRI method table |
-| `contracts/{{CONTRACT_CRATE}}/src/ssri.rs` | `Process.batch`, `Process.filter`, `Process.assemble` |
+| `contracts/{{CONTRACT_CRATE}}/src/ssri.rs` | `Process.init_state`, `Process.batch`, `Process.filter`, `Process.assemble` |
 | `contracts/{{CONTRACT_CRATE}}/src/verify.rs` | On-chain lock verification (Create / Transfer / Burn) |
 | `contracts/{{CONTRACT_CRATE}}/src/classify.rs` | Packed-cell wrappers over policy classification |
 | `contracts/{{CONTRACT_CRATE}}/src/host.rs` | SSRI host-query SDK (`find_cell_by_out_point`, tip helpers, …) |
@@ -47,6 +47,14 @@ cid_code_hash[32] || cid_hash_type[1] || instance_salt[0..]
 ## Process SSRI interface
 
 Implementations live in `contracts/{{CONTRACT_CRATE}}/src/ssri.rs`.
+
+### `Process.init_state`
+
+- **stdin:** `instance_salt` (opaque bytes; may be empty)
+- **stdout:** initial Process **state cell data only** (no lock/type)
+- **Default:** empty data. Replace this when the Process needs a non-empty
+  initial state. `cid state create` runs this method in an embedded CKB-VM
+  and writes the returned bytes as the state cell's data.
 
 ### `Process.batch`
 
@@ -155,5 +163,4 @@ and are not copied here. Wire integration tests when you have a local executor +
 ## Out of scope for this scaffold
 
 - Spore / blindbox-specific payload codecs
-- Sequencer registration, state topup, or CLI `process deploy|build|migrate`
 - Publishing crates to crates.io / npm

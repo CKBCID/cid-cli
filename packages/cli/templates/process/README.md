@@ -10,7 +10,7 @@ Based on the dispatcher example Process
 
 | Path | Role |
 |------|------|
-| `contracts/{{CONTRACT_CRATE}}/` | RISC-V Process **lock** + SSRI (`Process.batch` / `filter` / `assemble`) |
+| `contracts/{{CONTRACT_CRATE}}/` | RISC-V Process **lock** + SSRI (`Process.init_state` / `batch` / `filter` / `assemble`) |
 | `crates/{{POLICY_PACKAGE}}/` | Process-owned business policy (deposit floor, fee, classification, lock args) |
 | `AGENTS.md` | Guidance for developers and coding agents working in this repo |
 
@@ -40,9 +40,9 @@ cargo test -p {{POLICY_PACKAGE}}
 
 1. Customize `crates/{{POLICY_PACKAGE}}` (deposit minimum, fee rate, asset rules).
 2. Adjust SSRI / Verify in `contracts/{{CONTRACT_CRATE}}/src/` as needed.
-3. Deploy Process **code** + **state** cells (TYPE_ID identity) with your own tooling —
-   `cid process deploy` is not implemented in the CLI yet.
-4. Point `processTypeHash` / `--process-type-hash` at the state cell TYPE_ID script hash
-   when sending Intentions with `@ckb-cid/cli`.
+3. `cid process build`, then `cid process deploy --contract {{CONTRACT_CRATE}} --tag v0.1.0`.
+4. `cid state create --contract {{CONTRACT_CRATE}} --tag v0.1.0` to mint the state cell
+   (`Process.init_state` supplies initial data). Point `processTypeHash` /
+   `--process-type-hash` at the printed state TYPE_ID script hash.
 
 See **AGENTS.md** for the Process SSRI interface and on-chain verification expectations.

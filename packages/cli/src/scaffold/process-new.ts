@@ -57,6 +57,32 @@ export function toSnakeCase(name: string): string {
   return toKebabCase(name).replace(/-/g, "_");
 }
 
+export function processTemplateVars(input: {
+  kebab: string;
+  snake: string;
+  contractCrate: string;
+  policyPackage: string;
+  policyCrate: string;
+}): Record<string, string> {
+  return {
+    PROJECT_NAME: input.kebab,
+    CONTRACT_CRATE: input.contractCrate,
+    POLICY_PACKAGE: input.policyPackage,
+    POLICY_CRATE: input.policyCrate,
+    DISPATCHER_REV: DISPATCHER_REV,
+  };
+}
+
+export function templateRelativePath(rel: string, vars: Record<string, string>): string {
+  let mapped = rel;
+  if (mapped === "_gitignore") {
+    mapped = ".gitignore";
+  }
+  mapped = mapped.replace(/^contracts\/process(\/|$)/, `contracts/${vars.CONTRACT_CRATE}$1`);
+  mapped = mapped.replace(/^crates\/policy(\/|$)/, `crates/${vars.POLICY_PACKAGE}$1`);
+  return mapped;
+}
+
 export function validateProcessName(name: string): { kebab: string; snake: string } {
   const trimmed = name.trim();
   if (!trimmed) {
@@ -106,7 +132,7 @@ export function assertSafeTargetDirectory(directory: string): void {
   }
 }
 
-function listFilesRecursive(root: string, prefix = ""): string[] {
+export function listFilesRecursive(root: string, prefix = ""): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -120,7 +146,7 @@ function listFilesRecursive(root: string, prefix = ""): string[] {
   return out.sort();
 }
 
-function applyPlaceholders(content: string, vars: Record<string, string>): string {
+export function applyPlaceholders(content: string, vars: Record<string, string>): string {
   let out = content;
   for (const [key, value] of Object.entries(vars)) {
     out = out.split(`{{${key}}}`).join(value);
@@ -128,7 +154,7 @@ function applyPlaceholders(content: string, vars: Record<string, string>): strin
   return out;
 }
 
-function rewriteTreePlaceholders(dir: string, vars: Record<string, string>): void {
+export function rewriteTreePlaceholders(dir: string, vars: Record<string, string>): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const abs = join(dir, entry.name);
     if (entry.isDirectory()) {
@@ -187,13 +213,7 @@ export function scaffoldProcessProject(opts: ProcessNewOptions): ProcessNewResul
     renameSync(gitignoreSrc, gitignoreDst);
   }
 
-  const vars: Record<string, string> = {
-    PROJECT_NAME: kebab,
-    CONTRACT_CRATE: contractCrate,
-    POLICY_PACKAGE: policyPackage,
-    POLICY_CRATE: policyCrate,
-    DISPATCHER_REV: DISPATCHER_REV,
-  };
+  const vars = processTemplateVars({ kebab, snake, contractCrate, policyPackage, policyCrate });
   rewriteTreePlaceholders(directory, vars);
 
   const findClang = join(contractDst, "scripts", "find_clang");

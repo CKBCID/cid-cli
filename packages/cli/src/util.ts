@@ -10,10 +10,6 @@ export class CliError extends Error {
   }
 }
 
-export function notImplemented(feature: string): never {
-  throw new CliError(`not implemented yet: ${feature}`, 2);
-}
-
 export function printResult(opts: GlobalOpts, human: string, data: unknown): void {
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);

@@ -1,12 +1,23 @@
 import { Command } from "commander";
 import { scaffoldProcessProject } from "../scaffold/process-new.js";
+import { defaultInitProjectName, runProcessInit } from "../scaffold/process-init.js";
+import { buildAllContracts } from "../scaffold/process-build.js";
 import type { GlobalOpts } from "../config.js";
-import { notImplemented, printResult } from "../util.js";
+import { CliError, printResult } from "../util.js";
+import { autoPrompter, createPrompter, isInteractive } from "../io.js";
+import { explicitOrDefaultNetwork } from "../network-flag.js";
+import {
+  compiledArtifactExists,
+  compiledArtifactPath,
+  listDeploymentRecords,
+} from "../ckb/deployment.js";
+import { deployWithCinnabar, ensureCinnabar, migrateWithCinnabar } from "../ckb/cinnabar.js";
+import { defaultPayerAddress, ensureCkbCli } from "../ckb/ckb-cli.js";
 
 export function registerProcessCommands(parent: Command, getGlobals: () => GlobalOpts): void {
   const processCmd = parent
     .command("process")
-    .description("Process lifecycle (scaffold / build / deploy) — only `new` is implemented in v1");
+    .description("Process lifecycle: scaffold, init, build, deploy, migrate, list");
 
   processCmd
     .command("new")
@@ -29,7 +40,7 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
         `  policy:    crates/${result.policyPackage}`,
         `  files:     ${result.filesWritten.length} (see AGENTS.md)`,
         "",
-        "Next: read AGENTS.md, then `make -C contracts/<crate> prepare && make -C contracts/<crate> build`.",
+        "Next: read AGENTS.md, then `cid process build` (or `make -C contracts/<crate> prepare && make -C contracts/<crate> build`).",
         "Intention payload stays opaque hex (--payload-hex); this scaffold has no payload encoder.",
       ].join("\n");
       printResult(globals, human, {
@@ -41,27 +52,182 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
 
   processCmd
     .command("init")
-    .description("Initialize Process metadata in the current directory")
-    .action(() => notImplemented("cid process init"));
+    .description(
+      "Initialize Process metadata in the current directory (git init, AGENTS.md, missing scaffold files). " +
+        "Confirms each item; never overwrites existing files. Missing Process.init_state in existing ssri.rs is an error.",
+    )
+    .option("--name <name>", "project name (default: current directory name)")
+    .action(async (opts: { name?: string }) => {
+      const globals = getGlobals();
+      const auto = !isInteractive(globals);
+      const prompter = auto ? autoPrompter() : createPrompter();
+      const result = await runProcessInit({
+        name: opts.name,
+        prompter,
+        auto,
+      });
+      const done = result.items.filter((i) => i.status === "done");
+      const skipped = result.items.filter((i) => i.status === "skipped");
+      const human = [
+        `Initialized Process project ${result.name} in ${result.directory}`,
+        `  default name: ${defaultInitProjectName(result.directory)}`,
+        `  applied: ${done.length}`,
+        `  skipped: ${skipped.length}`,
+        ...result.items.map((i) => `  [${i.status}] ${i.summary}`),
+      ].join("\n");
+      printResult(globals, human, {
+        ok: true,
+        command: "process init",
+        auto,
+        ...result,
+      });
+    });
 
   processCmd
     .command("build")
-    .description("Build Process artifacts")
-    .action(() => notImplemented("cid process build"));
+    .description(
+      "Build every Process contract (make -C contracts/<crate> build). " +
+        "Runs make prepare if the RISC-V target is missing. Continues after a failure; exits non-zero if any crate failed.",
+    )
+    .action(() => {
+      const globals = getGlobals();
+      const { results, ok } = buildAllContracts(process.cwd());
+      const human = results
+        .map((r) => `${r.ok ? "ok" : "FAIL"}  ${r.crate}${r.detail ? ` — ${r.detail}` : ""}`)
+        .join("\n");
+      printResult(globals, human, {
+        ok,
+        command: "process build",
+        results,
+      });
+      if (!ok) {
+        throw new CliError("cid process build: one or more contracts failed", 1);
+      }
+    });
 
   processCmd
     .command("deploy")
-    .description("Deploy Process (default dry-run; --broadcast sends on-chain)")
-    .option("--broadcast", "actually broadcast (default is dry-run)", false)
-    .action(() => notImplemented("cid process deploy"));
+    .description(
+      "Deploy a compiled Process contract on-chain via locally installed ckb-cinnabar. " +
+        "ckb-cli signs (no env private key). Type ID by default. Testnet unless --network mainnet.",
+    )
+    .requiredOption("--contract <name>", "contract crate / binary name")
+    .requiredOption("--tag <tag>", "deployment tag (e.g. v0.1.0)")
+    .option("--no-type-id", "deploy without a Type ID (default is Type ID)")
+    .action(async (opts: { contract: string; tag: string; typeId?: boolean }) => {
+      const globals = getGlobals();
+      const network = explicitOrDefaultNetwork(globals);
+      const contract = opts.contract;
+      const tag = opts.tag;
+      if (!compiledArtifactExists(process.cwd(), contract)) {
+        throw new CliError(
+          `compiled artifact missing at ${compiledArtifactPath(process.cwd(), contract)}; run \`cid process build\` (deploy does not auto-build)`,
+        );
+      }
+      await ensureCinnabar(globals);
+      await ensureCkbCli(globals);
+      const payer = defaultPayerAddress(network);
+      const typeId = opts.typeId !== false;
+      const result = deployWithCinnabar({
+        contract,
+        tag,
+        payerAddress: payer,
+        network,
+        typeId,
+        cwd: process.cwd(),
+      });
+      printResult(
+        globals,
+        `Deployed ${contract}@${tag} on ${network} (Type ID ${typeId ? "yes" : "no"})\n${result.stdout}`.trim(),
+        {
+          ok: true,
+          command: "process deploy",
+          network,
+          contract,
+          tag,
+          typeId,
+          payer,
+          cinnabar: result.parsed ?? result.stdout,
+        },
+      );
+    });
 
   processCmd
     .command("migrate")
-    .description("Migrate a Process code cell in place")
-    .action(() => notImplemented("cid process migrate"));
+    .description(
+      "Migrate a Process code cell in place via ckb-cinnabar. " +
+        "--from-tag and --to-tag required. Type-ID mode default keep. ckb-cli signs; testnet unless --network mainnet.",
+    )
+    .requiredOption("--contract <name>", "contract crate / binary name")
+    .requiredOption("--from-tag <tag>", "currently deployed tag")
+    .requiredOption("--to-tag <tag>", "new tag for the compiled binary")
+    .option("--type-id-mode <mode>", "keep | remove | new", "keep")
+    .action(async (opts: { contract: string; fromTag: string; toTag: string; typeIdMode: string }) => {
+      const globals = getGlobals();
+      const network = explicitOrDefaultNetwork(globals);
+      const mode = opts.typeIdMode;
+      if (mode !== "keep" && mode !== "remove" && mode !== "new") {
+        throw new CliError(`--type-id-mode must be keep|remove|new, got ${mode}`);
+      }
+      if (!compiledArtifactExists(process.cwd(), opts.contract)) {
+        throw new CliError(
+          `compiled artifact missing at ${compiledArtifactPath(process.cwd(), opts.contract)}; run \`cid process build\` (migrate does not auto-build)`,
+        );
+      }
+      await ensureCinnabar(globals);
+      await ensureCkbCli(globals);
+      const result = migrateWithCinnabar({
+        contract: opts.contract,
+        fromTag: opts.fromTag,
+        toTag: opts.toTag,
+        network,
+        typeIdMode: mode,
+        cwd: process.cwd(),
+      });
+      printResult(
+        globals,
+        `Migrated ${opts.contract} ${opts.fromTag} → ${opts.toTag} on ${network} (type-id-mode ${mode})\n${result.stdout}`.trim(),
+        {
+          ok: true,
+          command: "process migrate",
+          network,
+          contract: opts.contract,
+          fromTag: opts.fromTag,
+          toTag: opts.toTag,
+          typeIdMode: mode,
+          cinnabar: result.parsed ?? result.stdout,
+        },
+      );
+    });
 
   processCmd
     .command("list")
-    .description("List known Processes")
-    .action(() => notImplemented("cid process list"));
+    .description(
+      "List Process deployment records from deployment/<network>/<contract>.json (including consumed). " +
+        "Does not shell out to ckb-cinnabar. Default: all networks.",
+    )
+    .option("--contract <name>", "filter by contract name")
+    .option("--network-filter <network>", "filter by network directory (testnet|mainnet|…)")
+    .action((opts: { contract?: string; networkFilter?: string }) => {
+      const globals = getGlobals();
+      const records = listDeploymentRecords(undefined, {
+        network: opts.networkFilter,
+        contract: opts.contract,
+      });
+      const lines =
+        records.length === 0
+          ? "no deployment records under ./deployment"
+          : records
+              .map(
+                (r) =>
+                  `${r.network}\t${r.name}\t${r.version}\t${r.operation}\t${r.tx_hash}#${r.out_index}` +
+                  (r.type_id ? `\t${r.type_id}` : ""),
+              )
+              .join("\n");
+      printResult(globals, lines, {
+        ok: true,
+        command: "process list",
+        records,
+      });
+    });
 }

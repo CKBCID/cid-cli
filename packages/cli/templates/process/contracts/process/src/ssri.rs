@@ -27,6 +27,22 @@ const DEFAULT_LOCK_CODE_HASH: [u8; 32] = [
     0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
 ];
 
+/// SSRI handler for `Process.init_state`.
+///
+/// Stdin: `instance_salt` bytes (may be empty).
+/// Stdout: **only** the initial Process state cell data.
+///
+/// Default returns empty data so Process authors can fill in an encoding later.
+/// The salt is accepted (and ignored) so a later implementation can key off it
+/// without changing the SSRI calling convention.
+pub fn init_state_handler(
+    _src: &SsriSource,
+    _args: SsriArgs,
+) -> core::result::Result<Vec<u8>, ProcessError> {
+    let _instance_salt = read_stdin()?;
+    Ok(Vec::new())
+}
+
 /// SSRI handler for Process.batch
 /// Returns (batch_min, batch_max) as 8 bytes little-endian
 pub fn batch_handler(

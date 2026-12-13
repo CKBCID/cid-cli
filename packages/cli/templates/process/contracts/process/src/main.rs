@@ -55,5 +55,6 @@ cinnabar_main!(
         "Process.batch" => ssri::batch_handler,
         "Process.filter" => ssri::filter_handler,
         "Process.assemble" => ssri::assemble_handler,
+        "Process.init_state" => ssri::init_state_handler,
     },
 );

@@ -2,11 +2,9 @@ import { Command } from "commander";
 import { registerDoctorCommand } from "./commands/doctor.js";
 import { registerIntentionCommands } from "./commands/intention.js";
 import { registerProcessCommands } from "./commands/process.js";
-import {
-  registerRegisterCommands,
-  registerSequencerCommands,
-  registerStateCommands,
-} from "./commands/stubs.js";
+import { registerRegisterCommands } from "./commands/register.js";
+import { registerSequencerCommands } from "./commands/sequencer.js";
+import { registerStateCommands } from "./commands/state.js";
 import type { GlobalOpts, NetworkName } from "./config.js";
 import { CliError, printError } from "./util.js";
 
@@ -15,7 +13,7 @@ export function buildProgram(): Command {
 
   program
     .name("cid")
-    .description("CID developer CLI — Intention encode/send plus Process/sequencer tooling")
+    .description("CID developer CLI — Intention encode/send plus Process, state, and sequencer tooling")
     .version("0.1.0")
     .option("--config <path>", "path to CID config (YAML/JSON); default ~/.cid/config.yaml")
     // No commander default: a default would override config.network and weaken mainnet send guards.
@@ -39,9 +37,9 @@ export function buildProgram(): Command {
   };
 
   registerProcessCommands(program, getGlobals);
-  registerStateCommands(program);
-  registerSequencerCommands(program);
-  registerRegisterCommands(program);
+  registerStateCommands(program, getGlobals);
+  registerSequencerCommands(program, getGlobals);
+  registerRegisterCommands(program, getGlobals);
   registerIntentionCommands(program, getGlobals);
   registerDoctorCommand(program, getGlobals);
 

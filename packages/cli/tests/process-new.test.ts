@@ -1,4 +1,12 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -128,6 +136,65 @@ describe("cid process new scaffold", () => {
     expect(() => scaffoldProcessProject({ name: "empty-ok", directory: empty })).toThrow(
       /refusing to overwrite non-empty directory/,
     );
+  });
+
+  it("passes CLANG alongside TARGET_CC for versioned-only LLVM installs", () => {
+    const parent = tempDir();
+    const target = join(parent, "clang-env");
+    scaffoldProcessProject({ name: "clang-env", directory: target });
+
+    const makefile = readFileSync(join(target, "contracts/clang_env/Makefile"), "utf8");
+    expect(makefile).toMatch(/TARGET_CC="\$\(CLANG\)"\s+CLANG="\$\(CLANG\)"/);
+
+    // PATH with only a versioned clang-18 (no unversioned `clang`).
+    const bin = join(parent, "fake-llvm-bin");
+    mkdirSync(bin);
+    const clang18 = join(bin, "clang-18");
+    writeFileSync(
+      clang18,
+      `#!/bin/sh\necho "clang version 18.1.0"\nexit 0\n`,
+      "utf8",
+    );
+    chmodSync(clang18, 0o755);
+
+    const dryRun = execFileSync(
+      "make",
+      ["-n", "-C", join(target, "contracts/clang_env"), "build"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:/usr/bin:/bin`,
+        },
+      },
+    );
+    expect(dryRun).toMatch(/CLANG=.*clang-18/);
+    expect(dryRun).toMatch(/TARGET_CC=.*clang-18/);
+  });
+
+  it("keeps make paths intact when the project directory contains spaces", () => {
+    const parent = tempDir();
+    const target = join(parent, "with spaces");
+    mkdirSync(target);
+    scaffoldProcessProject({ name: "demo", directory: target });
+
+    const contractDir = join(target, "contracts/demo");
+    const makefile = readFileSync(join(contractDir, "Makefile"), "utf8");
+    expect(makefile).toContain("CONTRACT_DIR := $(CURDIR)");
+    expect(makefile).toContain('CLANG := $(shell "$(CONTRACT_DIR)/scripts/find_clang")');
+    expect(makefile).not.toMatch(/^\s*cur_dir\s*=\s*\$\(dir/m);
+
+    const dryRun = execFileSync("make", ["-n", "-C", contractDir, "build"], {
+      encoding: "utf8",
+      env: process.env,
+    });
+    // make -C with a spaced path must keep TOP / copy destinations intact
+    // (GNU Make's `dir` would otherwise split "with spaces" into words).
+    expect(dryRun).toContain("with spaces");
+    expect(dryRun).toMatch(/mkdir -p ".*with spaces.*build\/release"/);
+    expect(dryRun).toMatch(/cp ".*with spaces.*\/target\//);
+    expect(dryRun).not.toMatch(/mkdir -p "\/with"/);
+    expect(dryRun).not.toMatch(/Entering directory '\/tmp\/[^']*\/with'/);
   });
 
   it("wires through the CLI (json) and leaves other process commands stubbed", async () => {

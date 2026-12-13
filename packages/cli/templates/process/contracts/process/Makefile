@@ -1,11 +1,14 @@
-cur_dir = $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
-
-TOP := $(cur_dir)../..
+# Prefer CURDIR (set by `make -C`) so paths with spaces stay intact.
+# Do not derive the contract dir via $(dir $(abspath ...)) — GNU Make's
+# `dir` splits on whitespace and breaks `cid process new --dir "./with spaces"`.
+CONTRACT_DIR := $(CURDIR)
+TOP := $(CONTRACT_DIR)/../..
 CUSTOM_RUSTFLAGS := -C debug-assertions=yes
 FULL_RUSTFLAGS := -C target-feature=+zba,+zbb,+zbc,+zbs -C passes=lower-atomic $(CUSTOM_RUSTFLAGS)
 CARGO_ARGS :=
 MODE := release
-CLANG := $(shell $(cur_dir)scripts/find_clang)
+# Quote the helper path so spaces in CONTRACT_DIR survive $(shell ...).
+CLANG := $(shell "$(CONTRACT_DIR)/scripts/find_clang")
 BUILD_DIR := build/release
 BINARIES := {{CONTRACT_CRATE}}
 CARGO_TARGET_DIR ?= $(TOP)/target
@@ -19,7 +22,9 @@ endif
 default: build
 
 build:
-	RUSTFLAGS="$(FULL_RUSTFLAGS)" TARGET_CC="$(CLANG)" \
+	# ckb-std's build script honors CLANG (not only TARGET_CC). Pass both so a
+	# versioned-only install (clang-16..clang-18 from find_clang) still works.
+	RUSTFLAGS="$(FULL_RUSTFLAGS)" TARGET_CC="$(CLANG)" CLANG="$(CLANG)" \
 		cargo build --target=riscv64imac-unknown-none-elf $(MODE_ARGS) $(CARGO_ARGS) -p {{CONTRACT_CRATE}}
 	@set -eu; \
 	if [ "x$(BUILD_DIR)" != "x" ]; then \

@@ -52,6 +52,26 @@ export function appendStateTypeId(entry: StoredStateTypeId, path = stateTypeIdSt
   saveStateTypeIdStore({ entries: next }, path);
 }
 
+export function findStoredStateOptional(
+  selector: string | undefined,
+  path = stateTypeIdStorePath(),
+): StoredStateTypeId | undefined {
+  const store = loadStateTypeIdStore(path);
+  if (store.entries.length === 0) {
+    return undefined;
+  }
+  if (selector) {
+    const needle = selector.toLowerCase();
+    return store.entries.find(
+      (e) => e.typeId.toLowerCase() === needle || e.typeIdArgs.toLowerCase() === needle,
+    );
+  }
+  if (store.entries.length === 1) {
+    return store.entries[0];
+  }
+  return undefined;
+}
+
 export function findStoredState(
   selector: string | undefined,
   path = stateTypeIdStorePath(),

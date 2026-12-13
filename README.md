@@ -9,6 +9,7 @@ The CLI covers **Intention encode / send / status**, Process lifecycle (`new|ini
 | Package | Role |
 |---------|------|
 | `@ckb-cid/cli` | `cid` binary |
+| `@ckb-cid/ssri-ckb-vm` | Embedded CKB-VM SSRI host for `Process.init_state` |
 | `@ckb-cid/intention` | Shared `CidArgs` / `CidEntry` molecule encoder |
 | `@ckb-cid/intention-ccc` | CCC-based SDK for CID Intentions (browser + Node.js) |
 | `@ckb-cid/payload-blindbox` | Separate library: Spore blindbox payload encoder (not a CLI dependency) |
@@ -142,7 +143,7 @@ cid process migrate --contract demo_process --from-tag v0.1.0 --to-tag v0.1.1
 cid process list                  # reads deployment/<network>/<contract>.json
 ```
 
-- **init** never overwrites existing files. If `ssri.rs` already exists without `Process.init_state`, it errors. `--json` / non-TTY uses the directory name and applies every item.
+- **init** never overwrites existing files. If `ssri.rs` already exists without `Process.init_state`, it errors. Interactive asks for the project name (default: current directory name). `--json` / non-TTY uses that default and applies every item.
 - **build** auto-runs `make prepare` if `riscv64imac-unknown-none-elf` is missing, continues after a crate failure, and exits non-zero if any crate failed.
 - **deploy / migrate** are live on-chain via locally installed [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). `ckb-cli` signs (no env private key). Type ID is the default. Network is **testnet** unless `--network mainnet` is explicit. Missing artifacts error (`cid process build`); missing `ckb-cinnabar` prints the install command (non-interactive does not install). `--from-tag` and `--to-tag` are required for migrate; type-id mode default `keep`.
 - **list** reads `deployment/` itself (does not shell out to `ckb-cinnabar list`). Default: every network, including consumed records.
@@ -157,7 +158,7 @@ cid state show 0x<process-type-id>
 
 Creates a Process state cell on-chain (testnet unless `--network mainnet`). Signing is `ckb-cli` (default account). `instance_salt` is generated when omitted. Initial data is SSRI `Process.init_state` (stdin = instance_salt, stdout = state data only) in an embedded CKB-VM; local `build/release/<contract>` is preferred, otherwise the on-chain Process code cell.
 
-Identity is the state cell **TYPE_ID** (script hash). The CLI writes it under the real ckb-cli home **`~/.ckb-cli`** (hyphen; override `CKB_CLI_HOME`), in `cid/state-type-ids.json`. There is no second `_` store.
+Identity is the state cell **TYPE_ID** (script hash). `state show` looks up by Type ID on chain (lock, type, and data) even when the identity is not in the local store; a stored identity uses its stored network unless `--network` is passed. The CLI writes identities under the real ckb-cli home **`~/.ckb-cli`** (hyphen; override `CKB_CLI_HOME`), in `cid/state-type-ids.json`. There is no second `_` store.
 
 ## Sequencer (official keyless daemon)
 
@@ -168,7 +169,7 @@ cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --
 ```
 
 ```bash
-cid sequencer start     # foreground; records pid under ~/.ckb-cli/cid/sequencer.pid
+cid sequencer start     # foreground; records pid under ~/.ckb-cli/cid/sequencer.pid (does not pass CLI YAML CID_CONFIG)
 cid sequencer status    # local /healthz + recorded pid
 cid sequencer stop      # only a daemon this CLI started
 cid register            # POST /v1/processes (one stored Type ID auto; many require --state-type-id)

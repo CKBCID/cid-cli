@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildProgram } from "../src/index.js";
-import { setSpawnFn } from "../src/tools.js";
+import { setSpawnFn, setForegroundFn } from "../src/tools.js";
+import { setInteractiveOverride } from "../src/io.js";
 import { setCinnabarFn } from "../src/ckb/cinnabar.js";
 import { setCkbCliAddressFn, setCkbCliSignFn } from "../src/ckb/ckb-cli.js";
 import { setSsriRunner } from "../src/ckb/ssri-vm.js";
@@ -65,6 +66,8 @@ function fakeBin(dir: string, name: string, script = "#!/bin/sh\nexit 0\n"): str
 afterEach(() => {
   process.chdir(origCwd);
   setSpawnFn(undefined);
+  setForegroundFn(undefined);
+  setInteractiveOverride(undefined);
   setCinnabarFn(undefined);
   setCkbCliAddressFn(undefined);
   setCkbCliSignFn(undefined);

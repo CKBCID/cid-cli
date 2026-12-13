@@ -1,14 +1,28 @@
 import { Command } from "commander";
-import type { GlobalOpts } from "../config.js";
+import type { GlobalOpts, NetworkName } from "../config.js";
 import { loadConfig } from "../config.js";
 import { CliError, printResult } from "../util.js";
 import { explicitOrDefaultNetwork, defaultRpcUrl } from "../network-flag.js";
 import { createProcessState } from "../ckb/state-tx.js";
 import { ensureCkbCli } from "../ckb/ckb-cli.js";
-import { findStoredState } from "../ckb/state-store.js";
+import { findStoredStateOptional, loadStateTypeIdStore } from "../ckb/state-store.js";
 import { CkbRpc } from "../ckb/rpc.js";
-import { typeIdScript } from "../ckb/type-id.js";
+import { scriptHash, typeIdScript } from "../ckb/type-id.js";
 import { ckbCliHome, stateTypeIdStorePath } from "../ckb/ckb-cli-home.js";
+
+function asNetwork(value: string | undefined): NetworkName | undefined {
+  return value === "mainnet" || value === "testnet" ? value : undefined;
+}
+
+function normalizeHex(raw: string): string {
+  const trimmed = raw.trim();
+  const hex = trimmed.startsWith("0x") || trimmed.startsWith("0X") ? trimmed : `0x${trimmed}`;
+  return hex.toLowerCase();
+}
+
+function is32ByteHex(hex: string): boolean {
+  return /^0x[0-9a-f]{64}$/.test(hex);
+}
 
 export function registerStateCommands(parent: Command, getGlobals: () => GlobalOpts): void {
   const state = parent
@@ -66,12 +80,41 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
     .option("--state-type-id <hex>", "Process state TYPE_ID script hash or args")
     .action(async (typeIdArg: string | undefined, opts: { stateTypeId?: string }) => {
       const globals = getGlobals();
-      const network = explicitOrDefaultNetwork(globals);
-      const { config } = loadConfig({ ...globals, network });
-      const selector = opts.stateTypeId ?? typeIdArg;
-      const stored = findStoredState(selector);
-      const rpc = new CkbRpc(config.rpcUrl || defaultRpcUrl(network));
-      const type = typeIdScript(stored.typeIdArgs);
+      const selectorRaw = opts.stateTypeId ?? typeIdArg;
+      const stored = findStoredStateOptional(selectorRaw);
+      let typeIdArgs: string | undefined;
+      if (stored) {
+        typeIdArgs = stored.typeIdArgs;
+      } else if (selectorRaw) {
+        typeIdArgs = normalizeHex(selectorRaw);
+      } else if (loadStateTypeIdStore().entries.length > 1) {
+        throw new CliError(
+          `multiple Process state Type IDs stored; pass a Process Type ID to show`,
+        );
+      } else {
+        throw new CliError(
+          `pass a Process Type ID (script hash or TYPE_ID args); none stored at ${stateTypeIdStorePath()}`,
+        );
+      }
+      if (!is32ByteHex(typeIdArgs)) {
+        throw new CliError(
+          `Process Type ID must be 32-byte hex (script hash or TYPE_ID args); got ${selectorRaw ?? typeIdArgs}`,
+        );
+      }
+      const network =
+        globals.network ?? asNetwork(stored?.network) ?? explicitOrDefaultNetwork(globals);
+      let rpcUrl = defaultRpcUrl(network);
+      try {
+        const { config } = loadConfig(globals);
+        if (config.network === network && config.rpcUrl) {
+          rpcUrl = config.rpcUrl;
+        }
+      } catch {
+        /* show still queries the stored/default network RPC */
+      }
+      const rpc = new CkbRpc(rpcUrl);
+      const type = typeIdScript(typeIdArgs);
+      const typeId = stored?.typeId ?? scriptHash(type);
       let page;
       try {
         page = await rpc.getCells(
@@ -88,17 +131,18 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         );
       } catch (err) {
         throw new CliError(
-          `indexer get_cells failed while looking up state Type ID ${stored.typeId}: ${
+          `indexer get_cells failed while looking up state Type ID ${typeId}: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
       }
       const cell = page.objects[0];
       if (!cell) {
-        throw new CliError(`no live cell for Process Type ID ${stored.typeId}`);
+        throw new CliError(`no live cell for Process Type ID ${typeId}`);
       }
       const human = [
-        `Process state ${stored.typeId}`,
+        `Process state ${typeId}`,
+        `  network:   ${network}`,
         `  out point: ${cell.out_point.tx_hash}#${cell.out_point.index}`,
         `  capacity:  ${cell.output.capacity}`,
         `  lock:      ${JSON.stringify(cell.output.lock)}`,
@@ -108,8 +152,10 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
       printResult(globals, human, {
         ok: true,
         command: "state show",
-        typeId: stored.typeId,
-        typeIdArgs: stored.typeIdArgs,
+        network,
+        stored: Boolean(stored),
+        typeId,
+        typeIdArgs,
         outPoint: cell.out_point,
         lock: cell.output.lock,
         type: cell.output.type,

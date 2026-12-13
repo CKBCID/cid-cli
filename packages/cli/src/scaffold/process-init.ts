@@ -191,9 +191,16 @@ export function planProcessInit(opts: {
 
 export async function runProcessInit(opts: ProcessInitOptions): Promise<ProcessInitResult> {
   const cwd = resolve(opts.cwd ?? process.cwd());
-  const name = opts.name?.trim()
-    ? validateProcessName(opts.name).kebab
-    : defaultInitProjectName(cwd);
+  let name: string;
+  if (opts.name?.trim()) {
+    name = validateProcessName(opts.name).kebab;
+  } else if (opts.auto) {
+    name = defaultInitProjectName(cwd);
+  } else {
+    const fallback = defaultInitProjectName(cwd);
+    const answered = await opts.prompter.prompt("Project name", fallback);
+    name = validateProcessName(answered || fallback).kebab;
+  }
 
   assertExistingSsriHasInitState(cwd);
 

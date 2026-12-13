@@ -1,6 +1,6 @@
 import type { GlobalOpts, NetworkName } from "../config.js";
 import { CliError } from "../util.js";
-import { CINNABAR_INSTALL, requireBinary, runCommand } from "../tools.js";
+import { CINNABAR_INSTALL, requireBinary, runCommand, shouldInheritTty } from "../tools.js";
 
 export const CINNABAR_BIN = "ckb-cinnabar";
 
@@ -49,7 +49,10 @@ export function invokeCinnabar(args: string[], cwd: string): CinnabarResult {
   if (injected) {
     return injected(args, cwd);
   }
-  const result = runCommand(CINNABAR_BIN, args, { cwd });
+  const result = runCommand(CINNABAR_BIN, args, {
+    cwd,
+    inheritTty: shouldInheritTty(),
+  });
   let parsed: Record<string, unknown> | undefined;
   const trimmed = result.stdout.trim();
   if (trimmed.startsWith("{")) {

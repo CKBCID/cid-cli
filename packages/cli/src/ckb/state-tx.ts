@@ -12,6 +12,7 @@ import { ensureLumosConfig } from "./keys.js";
 import { encodeProcessLockArgs } from "./process-lock-args.js";
 import { executeProcessInitState, loadElfBytes, saltBytes } from "./ssri-vm.js";
 import {
+  defaultDeploymentRoot,
   findDeploymentRecord,
   listDeploymentRecords,
   resolveCompiledArtifact,
@@ -46,7 +47,7 @@ export interface StateCreateResult {
 
 export async function createProcessState(input: StateCreateInput): Promise<StateCreateResult> {
   ensureLumosConfig(input.network);
-  const records = listDeploymentRecords(undefined, {
+  const records = listDeploymentRecords(defaultDeploymentRoot(input.cwd), {
     network: input.network,
     contract: input.contract,
   });
@@ -219,7 +220,7 @@ async function loadProcessElf(
   }
   if (!record.tx_hash) {
     throw new CliError(
-      `Process ELF missing at build/release/${contract} and no on-chain code cell; run \`cid process build\``,
+      `Process ELF missing at build/release/${contract} and no on-chain Process code cell; run \`cid process build\` then \`cid process deploy\``,
     );
   }
   const rpc = new CkbRpc(rpcUrl);
@@ -231,7 +232,7 @@ async function loadProcessElf(
   const content = cell?.data?.content;
   if (!content || content === "0x") {
     throw new CliError(
-      `Process ELF missing at build/release/${contract}; on-chain code cell ${record.tx_hash}#${record.out_index} has no data. Run \`cid process build\`.`,
+      `Process ELF missing at build/release/${contract}; on-chain code cell ${record.tx_hash}#${record.out_index} has no data. Run \`cid process build\` then \`cid process deploy\`.`,
     );
   }
   return hexToBytes(content);

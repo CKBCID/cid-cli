@@ -99,6 +99,13 @@ export function startSequencerForeground(opts: StartSequencerOpts): {
     CID_LOCK_CODE_HASH: opts.cidLockCodeHash,
     CID_LOCK_HASH_TYPE: opts.cidLockHashType,
   };
+  // CLI `CID_CONFIG` is YAML; cid-backend-daemon treats `CID_CONFIG` as TOML.
+  // Never forward the CLI path unless a daemon TOML config was given.
+  if (opts.configPath) {
+    env.CID_CONFIG = opts.configPath;
+  } else {
+    delete env.CID_CONFIG;
+  }
   if (opts.extraArgs) {
     args.push(...opts.extraArgs);
   }

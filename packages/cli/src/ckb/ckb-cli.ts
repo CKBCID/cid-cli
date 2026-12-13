@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NetworkName } from "../config.js";
 import { CliError } from "../util.js";
-import { CKB_CLI_INSTALL, requireBinary, runCommand } from "../tools.js";
+import { CKB_CLI_INSTALL, requireBinary, runCommand, shouldInheritTty } from "../tools.js";
 import type { GlobalOpts } from "../config.js";
 import { ckbCliHome } from "./ckb-cli-home.js";
 
@@ -129,7 +129,7 @@ export async function signAndSendWithCkbCli(opts: {
         "--output-file",
         signedPath,
       ],
-      { env: ckbCliEnv() },
+      { env: ckbCliEnv(), inheritTty: shouldInheritTty() },
     );
     if (sign.status !== 0) {
       // Older ckb-cli prints the signed tx on stdout without --output-file.
@@ -143,7 +143,7 @@ export async function signAndSendWithCkbCli(opts: {
     const send = runCommand(
       "ckb-cli",
       ["--url", opts.rpcUrl, "tx", "send", "--tx-file", signedPath],
-      { env: ckbCliEnv() },
+      { env: ckbCliEnv(), inheritTty: shouldInheritTty() },
     );
     if (send.status !== 0) {
       throw new CliError(`ckb-cli tx send failed: ${send.stderr || send.stdout}`);

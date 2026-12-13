@@ -2,9 +2,19 @@ import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import type { GlobalOpts } from "./config.js";
 
+let interactiveOverride: boolean | undefined;
+
+/** Test-only: force interactive / non-interactive without a TTY. */
+export function setInteractiveOverride(value: boolean | undefined): void {
+  interactiveOverride = value;
+}
+
 export function isInteractive(opts: Pick<GlobalOpts, "json">): boolean {
   if (opts.json) {
     return false;
+  }
+  if (interactiveOverride !== undefined) {
+    return interactiveOverride;
   }
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }

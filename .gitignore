@@ -1,5 +1,7 @@
 node_modules/
 dist/
+target/
+packages/cli/native/
 *.tsbuildinfo
 coverage/
 .DS_Store

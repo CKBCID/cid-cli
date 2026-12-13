@@ -1,0 +1,9 @@
+{
+  "name": "@ckb-cid/ssri-ckb-vm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Embedded CKB-VM SSRI host used by @ckb-cid/cli",
+  "scripts": {
+    "build": "cargo build --release && node ./scripts/copy-native.mjs"
+  }
+}

@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { commandExists } from "./which.js";
 import { CliError } from "./util.js";
-import { autoPrompter, isInteractive, type Prompter } from "./io.js";
+import { createPrompter, isInteractive, type Prompter } from "./io.js";
 import type { GlobalOpts } from "./config.js";
 
 export interface SpawnResult {
@@ -13,7 +13,7 @@ export interface SpawnResult {
 export type SpawnFn = (
   file: string,
   args: string[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string },
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; inheritTty?: boolean },
 ) => SpawnResult;
 
 let injectedSpawn: SpawnFn | undefined;
@@ -22,19 +22,37 @@ export function setSpawnFn(fn: SpawnFn | undefined): void {
   injectedSpawn = fn;
 }
 
+/**
+ * Live ckb-cinnabar / ckb-cli signing must keep the TTY. Piped stdin/stdout
+ * hides password and keystore prompts. Capture stdout only; inherit stdin/stderr.
+ */
+export function shouldInheritTty(stdio: {
+  stdin?: { isTTY?: boolean };
+  stderr?: { isTTY?: boolean };
+} = process): boolean {
+  return Boolean(stdio.stdin?.isTTY || stdio.stderr?.isTTY);
+}
+
 export function runCommand(
   file: string,
   args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string } = {},
+  opts: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    input?: string;
+    inheritTty?: boolean;
+  } = {},
 ): SpawnResult {
   if (injectedSpawn) {
     return injectedSpawn(file, args, opts);
   }
+  const inherit = opts.inheritTty === true;
   const result: SpawnSyncReturns<string> = spawnSync(file, args, {
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     encoding: "utf8",
-    input: opts.input,
+    input: inherit ? undefined : opts.input,
+    stdio: inherit ? ["inherit", "pipe", "inherit"] : undefined,
     maxBuffer: 32 * 1024 * 1024,
   });
   return {
@@ -126,12 +144,12 @@ export async function requireBinary(opts: {
     return;
   }
   const interactive = isInteractive(opts.globals);
-  const prompt = opts.prompt ?? (interactive ? undefined : autoPrompter());
-  if (!interactive || !prompt) {
+  if (!interactive) {
     throw new CliError(
       `${opts.name} is not installed. Install with:\n  ${opts.install}`,
     );
   }
+  const prompt = opts.prompt ?? createPrompter();
   const cargoArgs = opts.install.startsWith("cargo ")
     ? opts.install.split(" ").slice(1)
     : undefined;

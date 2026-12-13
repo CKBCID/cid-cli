@@ -1,0 +1,14 @@
+[package]
+name = "{{POLICY_PACKAGE}}"
+version = "0.1.0"
+edition = "2021"
+description = "Process-owned policy shared by on-chain Verify and SSRI handlers"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+name = "{{POLICY_CRATE}}"
+
+[dependencies]
+cid-protocol = { workspace = true }
+cid-intention-filter = { workspace = true }

@@ -2,7 +2,7 @@
 
 TypeScript monorepo for a globally installable **CID** developer CLI. The binary name is `cid`.
 
-Phase 1 focuses on **Intention encode / send / status** with a generic payload interface accepting opaque bytes. Process / state / sequencer commands are wired into help but stubbed.
+Phase 1 focuses on **Intention encode / send / status** with a generic payload interface accepting opaque bytes, plus **`cid process new`** to scaffold a generic Process project. Other Process / state / sequencer commands are wired into help but stubbed.
 
 ## Packages
 
@@ -114,6 +114,26 @@ cid intention status 0x<tx_hash>#0
 
 Best-effort: reports whether the Intention output is pending, live, or spent (digest vs refund/timeout needs the spending tx and is not fully resolved without a sequencer).
 
+## Process new (scaffold)
+
+```bash
+cid process new my-process
+cid process new my-process --dir ./path/to/my-process
+cid --json process new my-process
+```
+
+Creates a **generic** CID Process Cargo workspace based on the dispatcher example
+(`cid_process_example` + policy crate), including `AGENTS.md` (SSRI interface,
+on-chain verify expectations, build/test). Intention payload remains opaque
+`--payload-hex` — the scaffold does **not** add a payload encoder.
+
+**Overwrite policy:** creates `./<name>` (or `--dir`) if missing; allows an
+existing **empty** directory; **refuses** a non-empty target so local work is
+not clobbered.
+
+Still stubbed: `process init|build|deploy|migrate|list`, `state *`, `sequencer *`,
+`register`, `unregister`.
+
 ## Doctor
 
 ```bash
@@ -131,13 +151,13 @@ pnpm build
 pnpm test
 ```
 
-Encoding tests assert lock-args / blindbox bytes against serde_molecule golden vectors (no live chain, no keys).
+Encoding tests assert lock-args / blindbox bytes against serde_molecule golden vectors (no live chain, no keys). Scaffold tests write under a temp directory only.
 
 ## Command surface (v1)
 
-Implemented for real: `intention encode|send|status`, `doctor`, full `--help` wiring.
+Implemented for real: `intention encode|send|status`, `process new`, `doctor`, full `--help` wiring.
 
-Stubbed (help visible, exit non-zero): `process *`, `state *`, `sequencer *`, `register`, `unregister`.
+Stubbed (help visible, exit non-zero): `process init|build|deploy|migrate|list`, `state *`, `sequencer *`, `register`, `unregister`.
 
 Out of scope / not implemented: state topup, Cinnabar consume, mainnet `intention send`.
 

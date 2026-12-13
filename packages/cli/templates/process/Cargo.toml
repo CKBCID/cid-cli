@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+
+# Host-first defaults: plain `cargo check/build/test` at the root must not try to
+# link the RISC-V no_std contract binary for the host target.
+default-members = [
+  "crates/{{POLICY_PACKAGE}}",
+]
+
+members = [
+  "contracts/{{CONTRACT_CRATE}}",
+  "crates/{{POLICY_PACKAGE}}",
+]
+
+[workspace.dependencies]
+# Shared CID protocol + filter wire format from the dispatcher monorepo.
+# Bump `rev` when you intentionally track a newer protocol revision.
+cid-protocol = { git = "https://github.com/CKBCID/ckb-common-intention-dispatcher", rev = "{{DISPATCHER_REV}}", package = "cid-protocol" }
+cid-intention-filter = { git = "https://github.com/CKBCID/ckb-common-intention-dispatcher", rev = "{{DISPATCHER_REV}}", package = "cid-intention-filter" }
+
+ckb-cinnabar-verifier = { git = "https://github.com/ashuralyk/ckb-cinnabar", rev = "8cd49b0dea7306c61d2977a660491f896440251b" }
+ckb-ssri-std = { git = "https://github.com/ashuralyk/ckb-ssri-std", rev = "8c2c245" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 's'
+overflow-checks = true
+strip = true

@@ -1,0 +1,159 @@
+# AGENTS.md — {{PROJECT_NAME}}
+
+Guidance for developers and coding agents continuing this CID Process project.
+
+This tree was scaffolded by `cid process new` from the generic example Process in
+[CKBCID/ckb-common-intention-dispatcher](https://github.com/CKBCID/ckb-common-intention-dispatcher)
+(`contracts/cid_process_example`, `crates/cid-process-example-policy`,
+`docs/process-example-usage.md`). It is **not** the Spore blindbox Process.
+
+## Project layout
+
+| Path | Role |
+|------|------|
+| `contracts/{{CONTRACT_CRATE}}/` | On-chain Process **lock** binary + SSRI handlers |
+| `contracts/{{CONTRACT_CRATE}}/src/main.rs` | `cinnabar_main!` entry: Verify root + SSRI method table |
+| `contracts/{{CONTRACT_CRATE}}/src/ssri.rs` | `Process.batch`, `Process.filter`, `Process.assemble` |
+| `contracts/{{CONTRACT_CRATE}}/src/verify.rs` | On-chain lock verification (Create / Transfer / Burn) |
+| `contracts/{{CONTRACT_CRATE}}/src/classify.rs` | Packed-cell wrappers over policy classification |
+| `contracts/{{CONTRACT_CRATE}}/src/host.rs` | SSRI host-query SDK (`find_cell_by_out_point`, tip helpers, …) |
+| `contracts/{{CONTRACT_CRATE}}/src/deposit.rs` | Re-export of Process deposit minimum |
+| `crates/{{POLICY_PACKAGE}}/` | Process-owned policy shared by filter / assemble / Verify |
+| `Cargo.toml` | Workspace; pins `cid-protocol` + `cid-intention-filter` from the dispatcher git rev |
+
+Workspace `default-members` is host-only (`{{POLICY_PACKAGE}}`) so plain
+`cargo test` does not try to link the RISC-V contract on the host.
+
+## Architecture reminders
+
+| Piece | Role |
+|-------|------|
+| Process **lock** | This contract (code Type ID, `hash_type=type`) — all app-layer verify |
+| Process **type** | Built-in TYPE_ID (identity / Process Type ID) |
+| Intention `process_type_hash` | Script hash of that TYPE_ID **type** script (not the Process code hash) |
+| CID | Only checks type-hash presence in inputs **and** outputs |
+| `Process.assemble` | Returns a **complete** molecule `Transaction` (submit unchanged) |
+
+**Process lock args** (`ProcessLockArgs` in the policy crate):
+
+```text
+cid_code_hash[32] || cid_hash_type[1] || instance_salt[0..]
+```
+
+- `cid_code_hash` / `cid_hash_type`: Intention lock identity this Process authenticates
+- `instance_salt`: optional bytes so multiple state cells sharing Process code + CID
+  identity still have distinct locks (identical locks merge into one group)
+
+## Process SSRI interface
+
+Implementations live in `contracts/{{CONTRACT_CRATE}}/src/ssri.rs`.
+
+### `Process.batch`
+
+- **stdin:** empty
+- **stdout:** 8 bytes LE = `batch_min` ‖ `batch_max` (scaffold default: `1` / `4`)
+
+### `Process.filter`
+
+- **stdin:** `cid_intention_filter` `FilterRequest` (routed Intention cells only)
+- **stdout:** `count:u32 LE || reason:i8 * count` (same order as input)
+- **Semantics:** per-cell business compliance only (deposit / asset / digest).
+  Does **not** re-check CID ownership — the Sequencer routes first.
+- Empty stdin → empty verdict list.
+
+### `Process.assemble`
+
+- **stdin:** packed molecule `Transaction` **draft** (Intention + Process state
+  out points; caller supplies required code `cell_deps`: CID, Process, any xUDT)
+- **stdout:** complete molecule `Transaction` (`inputs`, `outputs`, `outputs_data`,
+  `cell_deps`, `header_deps`, `witnesses`)
+- Backend **must not** rewrite the returned bytes (including witnesses).
+- This scaffold pays fee from the Process state cell and rejects extra funding
+  inputs (`UnsupportedFundingLock` / 38).
+
+Host queries used during assemble are wrapped in `host.rs` (ckb-ssri-std syscalls).
+
+## On-chain verification expectations
+
+CKB builds lock groups from **inputs**, so an output-only Process lock on first
+mint never runs. Off-chain creation tools must validate Process lock + TYPE_ID;
+on-chain Process lock checks run on **spend** (`verify.rs`):
+
+1. **Transfer** (1→1 lock pair): TYPE_ID on both sides with equal type-script hash;
+   that TYPE_ID must not appear on non-Process-lock outputs; batch `[1,4]`; unique
+   beneficiary / refund assignment; fee budget rules.
+2. **Burn** rejected.
+3. **Create** path exists for completeness but is not executed for output-only mints.
+
+Representative Process errors (see `main.rs` / dispatcher docs):
+
+| Code | Error |
+|------|--------|
+| 30 | `ProcessPairInvalid` |
+| 31 | `BatchCountInvalid` |
+| 32 | `BeneficiaryMissing` |
+| 33 | `BeneficiaryAmountMismatch` |
+| 34 | `UnsupportedAsset` |
+| 35 | `TypeIdInvalid` |
+| 36 | `HostQueryFailed` |
+| 37 | `CapacityInsufficient` |
+| 38 | `UnsupportedFundingLock` |
+| 39 | `DepositBelowMinimum` |
+| 40 | `CidLockMismatch` |
+| 41 | `ProcessLockArgsInvalid` |
+
+## Intention payload (opaque hex)
+
+Payload bytes inside `CidEntry` are **opaque** to CID core and to this scaffold’s
+policy beyond “decode as a beneficiary `Script`” for DigestOk.
+
+Callers supply payload as hex, for example:
+
+```bash
+cid intention encode \
+  --process-type-hash 0x… \
+  --user-lock ./user-lock.json \
+  --payload-hex 0x… \
+  --json
+```
+
+**Do not** add a payload-encoder package to this project unless product requirements
+explicitly ask for one. How `--payload-hex` is produced is the caller’s job.
+
+## Build and test
+
+Prerequisites: Rust stable (see `rust-toolchain.toml`), `riscv64imac-unknown-none-elf`
+target, clang 16+ for `TARGET_CC`.
+
+```bash
+# Install RISC-V target
+make -C contracts/{{CONTRACT_CRATE}} prepare
+
+# Build Process RISC-V binary → ../../build/release/{{CONTRACT_CRATE}}
+make -C contracts/{{CONTRACT_CRATE}} build
+
+# Host policy unit tests (no contract link)
+cargo test -p {{POLICY_PACKAGE}}
+```
+
+Full FakeRpc / SSRI round-trips live in the dispatcher monorepo (`tests/src/process_example.rs`)
+and are not copied here. Wire integration tests when you have a local executor + fixtures.
+
+## Customization checklist
+
+1. Edit `crates/{{POLICY_PACKAGE}}` — `MIN_DEPOSIT_CAPACITY`, `FEE_RATE`,
+   `classify_intention*`, `ProcessLockArgs`.
+2. Edit batch bounds and assemble behaviour in `ssri.rs` if your Process differs
+   from the 1..=4 CKB/xUDT deposit example.
+3. Keep Verify, filter, and assemble classification consistent (same policy SoT).
+4. Deploy a **new** Process code cell (new code Type ID) when Verify/lock-args change
+   incompatibly; do not in-place swap code under an existing Type ID if it would
+   strand legacy state cells (see dispatcher `docs/process-example-usage.md`).
+5. After deploy, configure `@ckb-cid/cli` `processTypeHash` to the **state** cell
+   TYPE_ID script hash.
+
+## Out of scope for this scaffold
+
+- Spore / blindbox-specific payload codecs
+- Sequencer registration, state topup, or CLI `process deploy|build|migrate`
+- Publishing crates to crates.io / npm

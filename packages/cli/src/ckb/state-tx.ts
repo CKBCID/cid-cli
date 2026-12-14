@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Input, Script } from "@ckb-lumos/base";
+import { utils } from "@ckb-lumos/base";
 import { BI } from "@ckb-lumos/bi";
 import { getConfig } from "@ckb-lumos/config-manager";
 import { parseAddress } from "@ckb-lumos/helpers";
@@ -18,7 +19,7 @@ import {
   resolveCompiledArtifact,
   type DeploymentRecord,
 } from "./deployment.js";
-import { generateTypeIdScript, scriptHash } from "./type-id.js";
+import { generateTypeIdScript, scriptHash, TYPE_ID_CODE_HASH_HEX } from "./type-id.js";
 import { defaultPayerAddress, signAndSendWithCkbCli } from "./ckb-cli.js";
 import { appendStateTypeId, type StoredStateTypeId } from "./state-store.js";
 
@@ -90,11 +91,18 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   const payerLock = parseAddress(payerAddress);
   const rpc = new CkbRpc(input.rpcUrl);
 
-  const minState = occupiedCapacityShannons(processLock, dataHex);
-  const stateCap = minState + 10_0000_0000n;
   const fee = 100000n;
   const changeDust = occupiedCapacityShannons(payerLock);
-  const need = stateCap + fee + changeDust;
+  // First pass: fund enough for a conservatively large TYPE_ID output (lock+type+data+buffer).
+  // Exact TYPE_ID args depend on the first input; we recompute capacity after collecting inputs.
+  const typeIdPlaceholder: Script = {
+    codeHash: TYPE_ID_CODE_HASH_HEX,
+    hashType: "type",
+    args: `0x${"00".repeat(32)}`,
+  };
+  const provisionalMin = occupiedCapacityShannons(processLock, dataHex, typeIdPlaceholder);
+  const provisionalCap = provisionalMin + 10_0000_0000n;
+  const need = provisionalCap + fee + changeDust;
   const inputs = await collectSecpCells(rpc, payerLock, need);
   const first = inputs[0];
   if (!first?.outPoint) {
@@ -107,6 +115,9 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   };
   const typeScript = generateTypeIdScript(firstInput, 0);
   const typeId = scriptHash(typeScript);
+  // Complete output: lock + TYPE_ID type script + init_state data.
+  const minState = occupiedCapacityShannons(processLock, dataHex, typeScript);
+  const stateCap = minState + 10_0000_0000n;
 
   const lumosCfg = getConfig();
   const secp = lumosCfg.SCRIPTS.SECP256K1_BLAKE160;
@@ -208,32 +219,60 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   };
 }
 
-async function loadProcessElf(
+/**
+ * Prefer the selected deployment's live on-chain Process code so init_state
+ * matches the lock / code dep. A local ELF that disagrees is rejected.
+ */
+export async function loadProcessElf(
   cwd: string,
   contract: string,
   record: DeploymentRecord,
   rpcUrl: string,
 ): Promise<Uint8Array> {
-  const local = resolveCompiledArtifact(cwd, contract);
-  if (local) {
-    return loadElfBytes(local);
-  }
+  const localPath = resolveCompiledArtifact(cwd, contract);
+  const local = localPath ? loadElfBytes(localPath) : undefined;
+
   if (!record.tx_hash) {
+    if (local) {
+      return local;
+    }
     throw new CliError(
       `Process ELF missing at build/release/${contract} and no on-chain Process code cell; run \`cid process build\` then \`cid process deploy\``,
     );
   }
+
   const rpc = new CkbRpc(rpcUrl);
   const live = await rpc.getLiveCell(
     { tx_hash: record.tx_hash, index: toHexUint(record.out_index) },
     true,
   );
-  const cell = live.cell as { data?: { content?: string } } | undefined;
+  const cell = live.cell as { data?: { content?: string; hash?: string } } | undefined;
   const content = cell?.data?.content;
   if (!content || content === "0x") {
     throw new CliError(
       `Process ELF missing at build/release/${contract}; on-chain code cell ${record.tx_hash}#${record.out_index} has no data. Run \`cid process build\` then \`cid process deploy\`.`,
     );
   }
-  return hexToBytes(content);
+  const onChain = hexToBytes(content);
+
+  if (local) {
+    const localHash = utilsCkbHash(local);
+    const onChainHash =
+      (typeof cell?.data?.hash === "string" && cell.data.hash) ||
+      record.data_hash ||
+      utilsCkbHash(onChain);
+    if (localHash.toLowerCase() !== onChainHash.toLowerCase()) {
+      throw new CliError(
+        `local build/release/${contract} (${localHash}) does not match deployed ${contract}@${record.version} ` +
+          `code at ${record.tx_hash}#${record.out_index} (${onChainHash}). ` +
+          `Remove or rebuild the local artifact, or deploy the local build before \`cid state create\`.`,
+      );
+    }
+  }
+
+  return onChain;
+}
+
+function utilsCkbHash(bytes: Uint8Array): string {
+  return utils.ckbHash(bytes);
 }

@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -15,6 +16,7 @@ import {
   processTemplateVars,
   templateRelativePath,
   templateRoot,
+  toKebabCase,
   validateProcessName,
 } from "./process-new.js";
 
@@ -43,12 +45,59 @@ export interface ProcessInitResult {
 const INIT_STATE_NEEDLE = "Process.init_state";
 
 export function defaultInitProjectName(cwd: string): string {
+  const existing = detectExistingProcessName(cwd);
+  if (existing) {
+    return existing;
+  }
   const base = cwd.split(/[/\\]/).filter(Boolean).at(-1) ?? "process";
   try {
     return validateProcessName(base).kebab;
   } catch {
     return "process";
   }
+}
+
+/**
+ * Prefer an already-scaffolded Process identity (Cargo workspace / contracts/)
+ * so `process init` does not invent a second crate from the directory name.
+ */
+export function detectExistingProcessName(cwd: string): string | undefined {
+  const cargoPath = join(cwd, "Cargo.toml");
+  if (existsSync(cargoPath)) {
+    const text = readFileSync(cargoPath, "utf8");
+    const members = [...text.matchAll(/["']contracts\/([^/"']+)["']/g)].map((m) => m[1]!);
+    const unique = [...new Set(members)];
+    if (unique.length === 1) {
+      try {
+        return validateProcessName(unique[0]!).kebab;
+      } catch {
+        try {
+          return validateProcessName(toKebabCase(unique[0]!)).kebab;
+        } catch {
+          /* fall through */
+        }
+      }
+    }
+  }
+  const contractsDir = join(cwd, "contracts");
+  if (existsSync(contractsDir) && readdirSync(contractsDir, { withFileTypes: true }).some((e) => e.isDirectory())) {
+    const dirs = readdirSync(contractsDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort();
+    if (dirs.length === 1) {
+      try {
+        return validateProcessName(dirs[0]!).kebab;
+      } catch {
+        try {
+          return validateProcessName(toKebabCase(dirs[0]!)).kebab;
+        } catch {
+          return undefined;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 function isGitRepo(dir: string): boolean {
@@ -191,15 +240,27 @@ export function planProcessInit(opts: {
 
 export async function runProcessInit(opts: ProcessInitOptions): Promise<ProcessInitResult> {
   const cwd = resolve(opts.cwd ?? process.cwd());
+  const existing = detectExistingProcessName(cwd);
   let name: string;
   if (opts.name?.trim()) {
     name = validateProcessName(opts.name).kebab;
+    if (existing && existing !== name) {
+      throw new CliError(
+        `this directory already has Process project ${existing} (see Cargo.toml / contracts/); ` +
+          `omit --name or pass --name ${existing} so init does not scaffold a second crate`,
+      );
+    }
   } else if (opts.auto) {
-    name = defaultInitProjectName(cwd);
+    name = existing ?? defaultInitProjectName(cwd);
   } else {
-    const fallback = defaultInitProjectName(cwd);
+    const fallback = existing ?? defaultInitProjectName(cwd);
     const answered = await opts.prompter.prompt("Project name", fallback);
     name = validateProcessName(answered || fallback).kebab;
+    if (existing && existing !== name) {
+      throw new CliError(
+        `this directory already has Process project ${existing}; refusing to init as ${name}`,
+      );
+    }
   }
 
   assertExistingSsriHasInitState(cwd);

@@ -158,10 +158,21 @@ export function parseDepIndex(index: number | string): number {
   return Number.parseInt(raw, 10);
 }
 
-/** Occupied capacity in shannons for an empty-data, type-less cell with the given lock. */
-export function occupiedCapacityShannons(lock: Script, data: HexString = "0x"): bigint {
+/**
+ * Occupied capacity in shannons for a cell with the given lock (and optional type + data).
+ * TYPE_ID / other type scripts must be included — omitting them underfunds the output.
+ */
+export function occupiedCapacityShannons(
+  lock: Script,
+  data: HexString = "0x",
+  type?: Script | null,
+): bigint {
   return minimalCellCapacity({
-    cellOutput: { capacity: "0x0", lock },
+    cellOutput: {
+      capacity: "0x0",
+      lock,
+      ...(type ? { type } : {}),
+    },
     data,
   });
 }

@@ -104,6 +104,71 @@ function addressForNetwork(account: CkbCliAccount, network: NetworkName): string
   throw new CliError("ckb-cli default account has no address for this network");
 }
 
+/**
+ * Wrap a raw RPC transaction for `ckb-cli tx …` (ReprTxHelper).
+ * Official ckb-cli v2 expects this wrapper; `util sign-tx` is gone.
+ */
+export function wrapCkbCliTxFile(transaction: Record<string, unknown>): Record<string, unknown> {
+  if (
+    transaction &&
+    typeof transaction === "object" &&
+    "transaction" in transaction &&
+    (transaction as { transaction?: unknown }).transaction
+  ) {
+    return {
+      multisig_configs: {},
+      signatures: {},
+      ...transaction,
+    };
+  }
+  return {
+    transaction,
+    multisig_configs: {},
+    signatures: {},
+  };
+}
+
+/**
+ * Persist only a verified submission hash from `ckb-cli tx send` stdout.
+ * Never fall back to the first 0x…64 in the tx file (often a cell-dep hash).
+ */
+export function extractSubmittedTxHash(sendStdout: string): string | undefined {
+  const trimmed = sendStdout.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const json = JSON.parse(trimmed) as unknown;
+    if (typeof json === "string" && /^0x[0-9a-fA-F]{64}$/.test(json)) {
+      return json;
+    }
+    if (json && typeof json === "object") {
+      const hash = (json as { hash?: unknown; tx_hash?: unknown; txHash?: unknown }).hash
+        ?? (json as { tx_hash?: unknown }).tx_hash
+        ?? (json as { txHash?: unknown }).txHash;
+      if (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash)) {
+        return hash;
+      }
+      // Parsed JSON without a top-level submission hash — do not dig for cell-dep hashes.
+      return undefined;
+    }
+  } catch {
+    /* plain text */
+  }
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (/^0x[0-9a-fA-F]{64}$/.test(line)) {
+      return line;
+    }
+  }
+  // Single hash in the whole stdout and nothing else material.
+  const matches = [...trimmed.matchAll(/0x[0-9a-fA-F]{64}/g)].map((m) => m[0]!);
+  if (matches.length === 1) {
+    return matches[0];
+  }
+  return undefined;
+}
+
 export async function signAndSendWithCkbCli(opts: {
   unsignedTx: Record<string, unknown>;
   fromAccount: string;
@@ -113,60 +178,68 @@ export async function signAndSendWithCkbCli(opts: {
     return injectedSign(opts.unsignedTx, opts.fromAccount);
   }
   const dir = mkdtempSync(join(tmpdir(), "cid-ckb-cli-"));
-  const unsignedPath = join(dir, "unsigned.json");
-  const signedPath = join(dir, "signed.json");
+  const txPath = join(dir, "tx.json");
   try {
-    writeFileSync(unsignedPath, `${JSON.stringify(opts.unsignedTx, null, 2)}\n`, "utf8");
+    writeFileSync(txPath, `${JSON.stringify(wrapCkbCliTxFile(opts.unsignedTx), null, 2)}\n`, "utf8");
+    const inheritTty = shouldInheritTty();
+    const env = ckbCliEnv();
+    // Same --url for sign and send so live cells / network match.
     const sign = runCommand(
       "ckb-cli",
       [
-        "util",
-        "sign-tx",
+        "--url",
+        opts.rpcUrl,
+        "tx",
+        "sign-inputs",
         "--tx-file",
-        unsignedPath,
+        txPath,
         "--from-account",
         opts.fromAccount,
-        "--output-file",
-        signedPath,
+        "--add-signatures",
       ],
-      { env: ckbCliEnv(), inheritTty: shouldInheritTty() },
+      { env, inheritTty },
     );
     if (sign.status !== 0) {
-      // Older ckb-cli prints the signed tx on stdout without --output-file.
-      if (sign.stdout.trim().startsWith("{")) {
-        writeFileSync(signedPath, sign.stdout, "utf8");
-      } else {
-        throw new CliError(`ckb-cli util sign-tx failed: ${sign.stderr || sign.stdout}`);
-      }
+      throw new CliError(
+        `ckb-cli tx sign-inputs failed: ${sign.stderr || sign.stdout}`,
+      );
     }
-    const signedRaw = existsOrStdout(signedPath, sign.stdout);
+    // Ensure the wrapper was updated in place (add-signatures).
+    try {
+      const after = JSON.parse(readFileSync(txPath, "utf8")) as {
+        signatures?: Record<string, unknown>;
+      };
+      const sigs = after.signatures ?? {};
+      if (Object.keys(sigs).length === 0) {
+        throw new CliError(
+          "ckb-cli tx sign-inputs returned success but wrote no signatures; pass --add-signatures and a keystore account",
+        );
+      }
+    } catch (err) {
+      if (err instanceof CliError) {
+        throw err;
+      }
+      throw new CliError(
+        `ckb-cli tx file unreadable after sign-inputs: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
     const send = runCommand(
       "ckb-cli",
-      ["--url", opts.rpcUrl, "tx", "send", "--tx-file", signedPath],
-      { env: ckbCliEnv(), inheritTty: shouldInheritTty() },
+      ["--url", opts.rpcUrl, "tx", "send", "--tx-file", txPath],
+      { env, inheritTty },
     );
     if (send.status !== 0) {
       throw new CliError(`ckb-cli tx send failed: ${send.stderr || send.stdout}`);
     }
-    const hash = extractTxHash(send.stdout) ?? extractTxHash(signedRaw);
+    const hash = extractSubmittedTxHash(send.stdout);
     if (!hash) {
-      throw new CliError("ckb-cli tx send succeeded but no transaction hash was printed");
+      throw new CliError(
+        "ckb-cli tx send succeeded but no verified transaction hash was printed on stdout",
+      );
     }
     return hash;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}
-
-function existsOrStdout(path: string, stdout: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return stdout;
-  }
-}
-
-function extractTxHash(text: string): string | undefined {
-  const m = text.match(/0x[0-9a-fA-F]{64}/);
-  return m?.[0];
 }

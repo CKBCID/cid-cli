@@ -4,39 +4,52 @@ import { fileURLToPath } from "node:url";
 import koffi from "koffi";
 import { CliError } from "../util.js";
 
-function nativeLibNames(): string[] {
-  switch (process.platform) {
+/** npm / Node platform key used under `packages/cli/native/<platform>/`. */
+export function nativePlatformKey(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
+  return `${platform}-${arch}`;
+}
+
+export function nativeLibFileName(platform: NodeJS.Platform = process.platform): string {
+  switch (platform) {
     case "darwin":
-      return ["libssri_ckb_vm.dylib"];
+      return "libssri_ckb_vm.dylib";
     case "win32":
-      return ["ssri_ckb_vm.dll"];
+      return "ssri_ckb_vm.dll";
     default:
-      return ["libssri_ckb_vm.so"];
+      return "libssri_ckb_vm.so";
   }
 }
 
-/** Candidate locations for the in-process CKB-VM cdylib. */
-export function nativeSsriLibCandidates(): string[] {
+/** Candidate locations for the in-process CKB-VM cdylib (platform-specific first). */
+export function nativeSsriLibCandidates(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string[] {
   const here = dirname(fileURLToPath(import.meta.url));
-  const names = nativeLibNames();
+  const key = nativePlatformKey(platform, arch);
+  const name = nativeLibFileName(platform);
   const dirs = [
+    join(here, "native", key),
+    join(here, "..", "native", key),
+    join(here, "..", "..", "native", key),
+    // Legacy flat layout (same-host build only) — keep as last resort.
     join(here, "native"),
     join(here, "..", "native"),
     join(here, "..", "..", "native"),
     join(here, "..", "..", "..", "ssri-ckb-vm", "target", "release"),
     join(here, "..", "..", "..", "ssri-ckb-vm", "target", "debug"),
   ];
-  const out: string[] = [];
-  for (const dir of dirs) {
-    for (const name of names) {
-      out.push(join(dir, name));
-    }
-  }
-  return out;
+  return dirs.map((dir) => join(dir, name));
 }
 
-export function resolveNativeSsriLib(): string | undefined {
-  return nativeSsriLibCandidates().find((p) => existsSync(p));
+export function resolveNativeSsriLib(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | undefined {
+  return nativeSsriLibCandidates(platform, arch).find((p) => existsSync(p));
 }
 
 type SsriCall = (
@@ -54,10 +67,13 @@ type SsriCall = (
 let cached: { path: string; call: SsriCall } | undefined;
 
 function loadSsriCall(): SsriCall {
+  const key = nativePlatformKey();
   const libPath = resolveNativeSsriLib();
   if (!libPath) {
     throw new CliError(
-      "embedded CKB-VM library not found (packages/cli/native). Build @ckb-cid/ssri-ckb-vm.",
+      `embedded CKB-VM library not found for ${key} (expected packages/cli/native/${key}/${nativeLibFileName()}). ` +
+        `Build on this host with \`pnpm --filter @ckb-cid/ssri-ckb-vm run build\`, or install a matching optional native package. ` +
+        `A Linux x86-64 npm tarball will not load on macOS ARM64.`,
     );
   }
   if (cached?.path === libPath) {

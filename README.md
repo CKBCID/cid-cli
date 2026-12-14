@@ -28,6 +28,8 @@ pnpm --filter @ckb-cid/cli exec npm link
 cid --help
 ```
 
+`pnpm build` compiles the embedded SSRI CKB-VM into `packages/cli/native/<platform>-<arch>/` (for example `linux-x64`). A tarball built on one host does **not** satisfy another OS/CPU: rebuild on that host (or ship a matching optional native artifact) before relying on `cid state create`. `cid --help` alone does not prove the VM loads.
+
 Published global install (when packages are on npm):
 
 ```bash
@@ -143,7 +145,7 @@ cid process migrate --contract demo_process --from-tag v0.1.0 --to-tag v0.1.1
 cid process list                  # reads deployment/<network>/<contract>.json
 ```
 
-- **init** never overwrites existing files. If `ssri.rs` already exists without `Process.init_state`, it errors. Interactive asks for the project name (default: current directory name). `--json` / non-TTY uses that default and applies every item.
+- **init** never overwrites existing files. If `ssri.rs` already exists without `Process.init_state`, it errors. Interactive asks for the project name. When the directory already has a Process scaffold (`Cargo.toml` / `contracts/`), that identity is reused so a second crate is not created from the directory name. `--json` / non-TTY uses the existing or directory default and applies every item.
 - **build** auto-runs `make prepare` if `riscv64imac-unknown-none-elf` is missing, continues after a crate failure, and exits non-zero if any crate failed.
 - **deploy / migrate** are live on-chain via locally installed [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). `ckb-cli` signs (no env private key). Type ID is the default. Network is **testnet** unless `--network mainnet` is explicit. Missing artifacts error (`cid process build`); missing `ckb-cinnabar` prints the install command (non-interactive does not install). `--from-tag` and `--to-tag` are required for migrate; type-id mode default `keep`.
 - **list** reads `deployment/` itself (does not shell out to `ckb-cinnabar list`). Default: every network, including consumed records.
@@ -156,7 +158,7 @@ cid state show
 cid state show 0x<process-type-id>
 ```
 
-Creates a Process state cell on-chain (testnet unless `--network mainnet`). Signing is `ckb-cli` (default account). `instance_salt` is generated when omitted. Initial data is SSRI `Process.init_state` (stdin = instance_salt, stdout = state data only) in an embedded CKB-VM; local `build/release/<contract>` is preferred, otherwise the on-chain Process code cell.
+Creates a Process state cell on-chain (testnet unless `--network mainnet`). Signing uses official `ckb-cli` **`tx sign-inputs --add-signatures`** then **`tx send`** (same `--url` for both; only the send stdout hash is recorded). `instance_salt` is generated when omitted. Initial data is SSRI `Process.init_state` (stdin = instance_salt, stdout = state data only) in an embedded CKB-VM. When a deployment record has an on-chain code cell, that **live code** is executed (a local `build/release/<contract>` that does not match is rejected). Output capacity includes the TYPE_ID type script and init data.
 
 Identity is the state cell **TYPE_ID** (script hash). `state show` looks up by Type ID on chain (lock, type, and data) even when the identity is not in the local store; a stored identity uses its stored network unless `--network` is passed. The CLI writes identities under the real ckb-cli home **`~/.ckb-cli`** (hyphen; override `CKB_CLI_HOME`), in `cid/state-type-ids.json`. There is no second `_` store.
 

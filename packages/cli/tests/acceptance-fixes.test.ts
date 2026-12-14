@@ -61,9 +61,10 @@ describe("ckb-cli sign-inputs / send", () => {
     expect(wrapped.signatures).toEqual({});
   });
 
-  it("extracts only a verified send-stdout hash (not a cell-dep hash from a file)", () => {
+  it("extracts only the official JSON-string send hash", () => {
     expect(extractSubmittedTxHash(`"0x${"ab".repeat(32)}"`)).toBe(`0x${"ab".repeat(32)}`);
-    expect(extractSubmittedTxHash(`0x${"cd".repeat(32)}`)).toBe(`0x${"cd".repeat(32)}`);
+    // Bare hex / YAML / warnings are not accepted (default ckb-cli format is YAML).
+    expect(extractSubmittedTxHash(`0x${"cd".repeat(32)}`)).toBeUndefined();
     expect(
       extractSubmittedTxHash(
         JSON.stringify({
@@ -72,9 +73,15 @@ describe("ckb-cli sign-inputs / send", () => {
         }),
       ),
     ).toBeUndefined();
+    // A warning with a longer hex must not be truncated to 32 bytes.
+    const longer = `0x${"ee".repeat(33)}`;
+    expect(
+      extractSubmittedTxHash(`warning: unexpected cell ${longer} while sending\n`),
+    ).toBeUndefined();
+    expect(extractSubmittedTxHash(`"${longer}"`)).toBeUndefined();
   });
 
-  it("invokes tx sign-inputs --add-signatures and tx send with the same --url", async () => {
+  it("invokes tx sign-inputs --add-signatures and tx send with JSON output and the same --url", async () => {
     const calls: string[][] = [];
     const txHash = `0x${"ef".repeat(32)}`;
     setSpawnFn((file, args) => {
@@ -114,8 +121,50 @@ describe("ckb-cli sign-inputs / send", () => {
     const send = calls.find((c) => c.includes("send"));
     expect(sign).toBeTruthy();
     expect(sign).toContain("--add-signatures");
+    expect(sign).toContain("--output-format");
+    expect(sign![sign!.indexOf("--output-format") + 1]).toBe("json");
     expect(sign![sign!.indexOf("--url") + 1]).toBe("https://testnet.ckb.dev/rpc");
+    expect(send).toContain("--output-format");
+    expect(send![send!.indexOf("--output-format") + 1]).toBe("json");
     expect(send![send!.indexOf("--url") + 1]).toBe("https://testnet.ckb.dev/rpc");
+  });
+
+  it("leaves submission unconfirmed when send stdout is a warning with a long hex", async () => {
+    setSpawnFn((_file, args) => {
+      if (args.includes("sign-inputs")) {
+        const txFile = args[args.indexOf("--tx-file") + 1]!;
+        const raw = JSON.parse(readFileSync(txFile, "utf8")) as {
+          signatures: Record<string, string[]>;
+        };
+        raw.signatures[`0x${"11".repeat(20)}`] = [`0x${"22".repeat(65)}`];
+        writeFileSync(txFile, JSON.stringify(raw), "utf8");
+        return { status: 0, stdout: "[]", stderr: "" };
+      }
+      if (args.includes("send")) {
+        return {
+          status: 0,
+          stdout: `warning: unrelated cell 0x${"ab".repeat(33)} ignored\n`,
+          stderr: "",
+        };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    });
+
+    await expect(
+      signAndSendWithCkbCli({
+        unsignedTx: {
+          version: "0x0",
+          cell_deps: [],
+          header_deps: [],
+          inputs: [],
+          outputs: [],
+          outputs_data: [],
+          witnesses: [],
+        },
+        fromAccount: "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqsgqp",
+        rpcUrl: "https://testnet.ckb.dev/rpc",
+      }),
+    ).rejects.toThrow(/unconfirmed|official JSON-string/);
   });
 });
 
@@ -140,6 +189,26 @@ describe("state output capacity includes TYPE_ID", () => {
 });
 
 describe("loadProcessElf prefers live deployment code", () => {
+  it("rejects a deployment without an OutPoint even when a local ELF exists", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "build", "release"), { recursive: true });
+    writeFileSync(join(dir, "build", "release", "demo"), "local-only-elf");
+    const record: DeploymentRecord = {
+      name: "demo",
+      operation: "deploy",
+      version: "v0.1.0",
+      tx_hash: "",
+      out_index: 0,
+      data_hash: `0x${"11".repeat(32)}`,
+      path: join(dir, "deployment", "testnet", "demo.json"),
+      network: "testnet",
+      type_id: `0x${"aa".repeat(32)}`,
+    };
+    await expect(loadProcessElf(dir, "demo", record, "https://testnet.ckb.dev/rpc")).rejects.toThrow(
+      /OutPoint|process deploy/,
+    );
+  });
+
   it("rejects a local ELF that does not match the selected deployment live code", async () => {
     const dir = tempDir();
     mkdirSync(join(dir, "build", "release"), { recursive: true });

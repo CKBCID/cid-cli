@@ -29,6 +29,10 @@ Cross-build Darwin ARM64 from Linux (requires Zig + `cargo-zigbuild` and
 pnpm --filter @ckb-cid/ssri-ckb-vm run build:darwin-arm64
 ```
 
+When `SSRI_NATIVE_TARGET` is set, `copy-native.mjs` only copies that target's
+artifact and verifies the file format (Mach-O / ELF / PE). It does **not** fall
+back to a host library.
+
 Build every supported platform from a Linux x86-64 host:
 
 ```bash

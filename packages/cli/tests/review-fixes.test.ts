@@ -440,7 +440,7 @@ describe("state create missing ELF error", () => {
           cidLock: DEFAULT_TESTNET_CID_LOCK,
         },
       }),
-    ).rejects.toThrow(/process build[\s\S]*process deploy/);
+    ).rejects.toThrow(/OutPoint|process deploy/);
   });
 });
 

@@ -128,9 +128,19 @@ export function wrapCkbCliTxFile(transaction: Record<string, unknown>): Record<s
   };
 }
 
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+
+/** True when `value` is a 32-byte CKB hash hex string. */
+export function isTxHashHex(value: unknown): value is string {
+  return typeof value === "string" && TX_HASH_RE.test(value);
+}
+
 /**
- * Persist only a verified submission hash from `ckb-cli tx send` stdout.
- * Never fall back to the first 0x…64 in the tx file (often a cell-dep hash).
+ * Persist only the official `ckb-cli --output-format json` send result:
+ * a JSON string that is exactly `0x` + 64 hex digits (H256).
+ *
+ * Never scrape free-form warnings/YAML, never take a 64-hex prefix of a longer
+ * value, and never dig cell-dep hashes out of nested objects.
  */
 export function extractSubmittedTxHash(sendStdout: string): string | undefined {
   const trimmed = sendStdout.trim();
@@ -139,40 +149,45 @@ export function extractSubmittedTxHash(sendStdout: string): string | undefined {
   }
   try {
     const json = JSON.parse(trimmed) as unknown;
-    if (typeof json === "string" && /^0x[0-9a-fA-F]{64}$/.test(json)) {
+    if (isTxHashHex(json)) {
       return json;
     }
-    if (json && typeof json === "object") {
-      const hash = (json as { hash?: unknown; tx_hash?: unknown; txHash?: unknown }).hash
-        ?? (json as { tx_hash?: unknown }).tx_hash
-        ?? (json as { txHash?: unknown }).txHash;
-      if (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash)) {
-        return hash;
-      }
-      // Parsed JSON without a top-level submission hash — do not dig for cell-dep hashes.
-      return undefined;
-    }
   } catch {
-    /* plain text */
-  }
-  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  for (const line of lines) {
-    if (/^0x[0-9a-fA-F]{64}$/.test(line)) {
-      return line;
-    }
-  }
-  // Single hash in the whole stdout and nothing else material.
-  const matches = [...trimmed.matchAll(/0x[0-9a-fA-F]{64}/g)].map((m) => m[0]!);
-  if (matches.length === 1) {
-    return matches[0];
+    /* not JSON */
   }
   return undefined;
+}
+
+/**
+ * Optional post-check: when the caller already knows the raw tx hash that was
+ * submitted, require the send stdout hash to match. Mismatch means unconfirmed.
+ */
+export function assertSubmittedTxHash(
+  sendStdout: string,
+  expectedTxHash?: string,
+): string {
+  const hash = extractSubmittedTxHash(sendStdout);
+  if (!hash) {
+    throw new CliError(
+      "ckb-cli tx send succeeded but stdout was not the official JSON-string transaction hash " +
+        `(expected --output-format json to print "0x" + 64 hex digits); submission is unconfirmed`,
+    );
+  }
+  if (expectedTxHash && expectedTxHash.toLowerCase() !== hash.toLowerCase()) {
+    throw new CliError(
+      `ckb-cli tx send hash ${hash} does not match expected raw transaction hash ${expectedTxHash}; ` +
+        `submission is unconfirmed (not stored)`,
+    );
+  }
+  return hash;
 }
 
 export async function signAndSendWithCkbCli(opts: {
   unsignedTx: Record<string, unknown>;
   fromAccount: string;
   rpcUrl: string;
+  /** When set, send stdout must equal this hash or submission stays unconfirmed. */
+  expectedTxHash?: string;
 }): Promise<string> {
   if (injectedSign) {
     return injectedSign(opts.unsignedTx, opts.fromAccount);
@@ -184,11 +199,14 @@ export async function signAndSendWithCkbCli(opts: {
     const inheritTty = shouldInheritTty();
     const env = ckbCliEnv();
     // Same --url for sign and send so live cells / network match.
+    // Force JSON so send stdout is the official H256 string, not YAML/warnings.
     const sign = runCommand(
       "ckb-cli",
       [
         "--url",
         opts.rpcUrl,
+        "--output-format",
+        "json",
         "tx",
         "sign-inputs",
         "--tx-file",
@@ -226,19 +244,22 @@ export async function signAndSendWithCkbCli(opts: {
 
     const send = runCommand(
       "ckb-cli",
-      ["--url", opts.rpcUrl, "tx", "send", "--tx-file", txPath],
+      [
+        "--url",
+        opts.rpcUrl,
+        "--output-format",
+        "json",
+        "tx",
+        "send",
+        "--tx-file",
+        txPath,
+      ],
       { env, inheritTty },
     );
     if (send.status !== 0) {
       throw new CliError(`ckb-cli tx send failed: ${send.stderr || send.stdout}`);
     }
-    const hash = extractSubmittedTxHash(send.stdout);
-    if (!hash) {
-      throw new CliError(
-        "ckb-cli tx send succeeded but no verified transaction hash was printed on stdout",
-      );
-    }
-    return hash;
+    return assertSubmittedTxHash(send.stdout, opts.expectedTxHash);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

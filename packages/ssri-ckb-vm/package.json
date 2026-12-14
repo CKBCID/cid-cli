@@ -6,6 +6,7 @@
   "scripts": {
     "build": "cargo build --release && node ./scripts/copy-native.mjs",
     "build:darwin-arm64": "cargo zigbuild --release --target aarch64-apple-darwin && SSRI_NATIVE_TARGET=aarch64-apple-darwin SSRI_NATIVE_PLATFORM=darwin-arm64 node ./scripts/copy-native.mjs",
-    "build:supported": "pnpm run build && pnpm run build:darwin-arm64"
+    "build:supported": "pnpm run build && pnpm run build:darwin-arm64",
+    "test:copy-native": "node ./scripts/copy-native.test.mjs"
   }
 }

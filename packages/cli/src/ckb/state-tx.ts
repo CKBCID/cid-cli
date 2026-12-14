@@ -130,15 +130,14 @@ export async function createProcessState(input: StateCreateInput): Promise<State
       dep_type: secp.DEP_TYPE === "depGroup" ? "dep_group" : secp.DEP_TYPE,
     },
   ];
-  if (record.tx_hash) {
-    cellDeps.push({
-      out_point: {
-        tx_hash: record.tx_hash,
-        index: toHexUint(record.out_index),
-      },
-      dep_type: "code",
-    });
-  }
+  // loadProcessElf already required a valid OutPoint + live code.
+  cellDeps.push({
+    out_point: {
+      tx_hash: record.tx_hash,
+      index: toHexUint(record.out_index),
+    },
+    dep_type: "code",
+  });
 
   const inputCap = inputs.reduce((s, c) => s + BI.from(c.cellOutput.capacity).toBigInt(), 0n);
   const change = inputCap - stateCap - fee;
@@ -219,9 +218,17 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   };
 }
 
+/** True when the deployment record has a usable Process code OutPoint. */
+export function hasDeploymentOutPoint(record: DeploymentRecord): boolean {
+  return Boolean(record.tx_hash && /^0x[0-9a-fA-F]{64}$/.test(record.tx_hash));
+}
+
 /**
  * Prefer the selected deployment's live on-chain Process code so init_state
  * matches the lock / code dep. A local ELF that disagrees is rejected.
+ *
+ * On-chain `cid state create` always requires a valid deployment OutPoint and
+ * verified live code before signing — a local ELF alone is not enough.
  */
 export async function loadProcessElf(
   cwd: string,
@@ -232,12 +239,10 @@ export async function loadProcessElf(
   const localPath = resolveCompiledArtifact(cwd, contract);
   const local = localPath ? loadElfBytes(localPath) : undefined;
 
-  if (!record.tx_hash) {
-    if (local) {
-      return local;
-    }
+  if (!hasDeploymentOutPoint(record)) {
     throw new CliError(
-      `Process ELF missing at build/release/${contract} and no on-chain Process code cell; run \`cid process build\` then \`cid process deploy\``,
+      `deployment ${contract}@${record.version} has no Process code OutPoint (tx_hash); ` +
+        `run \`cid process deploy\` before \`cid state create\` (local ELF alone is not enough for on-chain state creation)`,
     );
   }
 

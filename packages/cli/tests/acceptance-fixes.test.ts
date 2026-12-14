@@ -17,9 +17,11 @@ import { TYPE_ID_CODE_HASH_HEX } from "../src/ckb/type-id.js";
 import { detectExistingProcessName, runProcessInit } from "../src/scaffold/process-init.js";
 import { scaffoldProcessProject } from "../src/scaffold/process-new.js";
 import {
+  isSupportedNativePlatform,
   nativePlatformKey,
   nativeSsriLibCandidates,
   resolveNativeSsriLib,
+  SUPPORTED_NATIVE_PLATFORMS,
 } from "../src/ckb/native-ssri.js";
 import type { DeploymentRecord } from "../src/ckb/deployment.js";
 
@@ -243,6 +245,13 @@ describe("process init reuses existing project identity", () => {
 });
 
 describe("native SSRI platform selection", () => {
+  it("declares linux-x64 and darwin-arm64 as supported shipped platforms", () => {
+    expect(SUPPORTED_NATIVE_PLATFORMS).toEqual(["linux-x64", "darwin-arm64"]);
+    expect(isSupportedNativePlatform("linux-x64")).toBe(true);
+    expect(isSupportedNativePlatform("darwin-arm64")).toBe(true);
+    expect(isSupportedNativePlatform("darwin-x64")).toBe(false);
+  });
+
   it("resolves under native/<platform>-<arch>/ for the current host", () => {
     const key = nativePlatformKey();
     expect(key).toMatch(/^(linux|darwin|win32)-/);
@@ -251,7 +260,15 @@ describe("native SSRI platform selection", () => {
     expect(resolveNativeSsriLib()).toBeTruthy();
   });
 
-  it("does not resolve a Darwin ARM64 library from a Linux-only layout", () => {
-    expect(resolveNativeSsriLib("darwin", "arm64")).toBeUndefined();
+  it("ships a Darwin ARM64 library in the published native layout", () => {
+    expect(resolveNativeSsriLib("darwin", "arm64")).toMatch(
+      /native\/darwin-arm64\/libssri_ckb_vm\.dylib$/,
+    );
+  });
+
+  it("ships a Linux x64 library in the published native layout", () => {
+    expect(resolveNativeSsriLib("linux", "x64")).toMatch(
+      /native\/linux-x64\/libssri_ckb_vm\.so$/,
+    );
   });
 });

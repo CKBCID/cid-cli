@@ -28,7 +28,7 @@ pnpm --filter @ckb-cid/cli exec npm link
 cid --help
 ```
 
-`pnpm build` compiles the embedded SSRI CKB-VM into `packages/cli/native/<platform>-<arch>/` (for example `linux-x64`). A tarball built on one host does **not** satisfy another OS/CPU: rebuild on that host (or ship a matching optional native artifact) before relying on `cid state create`. `cid --help` alone does not prove the VM loads.
+`pnpm build` compiles the embedded SSRI CKB-VM into `packages/cli/native/<platform>-<arch>/` for the current host. The published CLI layout ships artifacts for the platforms listed in [`packages/cli/native/SUPPORTED.md`](packages/cli/native/SUPPORTED.md) (currently `linux-x64` and `darwin-arm64`). From a Linux x86-64 host, `pnpm --filter @ckb-cid/ssri-ckb-vm run build:supported` builds both (Darwin via `cargo-zigbuild`). `cid --help` alone does not prove the VM loads — smoke-test a real guest on each supported host.
 
 Published global install (when packages are on npm):
 

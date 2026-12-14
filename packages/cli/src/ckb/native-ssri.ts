@@ -3,6 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import koffi from "koffi";
 import { CliError } from "../util.js";
+import {
+  isSupportedNativePlatform,
+  SUPPORTED_NATIVE_PLATFORMS,
+} from "./native-platforms.js";
+
+export { isSupportedNativePlatform, SUPPORTED_NATIVE_PLATFORMS };
 
 /** npm / Node platform key used under `packages/cli/native/<platform>/`. */
 export function nativePlatformKey(
@@ -70,10 +76,12 @@ function loadSsriCall(): SsriCall {
   const key = nativePlatformKey();
   const libPath = resolveNativeSsriLib();
   if (!libPath) {
+    const supported = SUPPORTED_NATIVE_PLATFORMS.join(", ");
+    const hint = isSupportedNativePlatform(key)
+      ? `This platform is supported (${supported}); the published layout is missing native/${key}/${nativeLibFileName()}.`
+      : `Supported platforms: ${supported}. Rebuild on a supported host or ship a matching native/${key}/ artifact.`;
     throw new CliError(
-      `embedded CKB-VM library not found for ${key} (expected packages/cli/native/${key}/${nativeLibFileName()}). ` +
-        `Build on this host with \`pnpm --filter @ckb-cid/ssri-ckb-vm run build\`, or install a matching optional native package. ` +
-        `A Linux x86-64 npm tarball will not load on macOS ARM64.`,
+      `embedded CKB-VM library not found for ${key} (expected packages/cli/native/${key}/${nativeLibFileName()}). ${hint}`,
     );
   }
   if (cached?.path === libPath) {

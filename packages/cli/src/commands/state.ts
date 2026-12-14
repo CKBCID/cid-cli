@@ -55,7 +55,7 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         rpcUrl,
       });
       const human = [
-        `Created Process state cell on ${network}`,
+        `Submitted Process state transaction on ${network}`,
         `  tx:           ${result.txHash}`,
         `  out point:    ${result.outPoint.txHash}#${result.outPoint.index}`,
         `  type id:      ${result.typeId}`,

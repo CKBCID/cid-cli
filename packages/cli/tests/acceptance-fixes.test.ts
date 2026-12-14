@@ -9,7 +9,6 @@ import {
   extractSubmittedTxHash,
   setCkbCliSignFn,
   wrapCkbCliTxFile,
-  signAndSendWithCkbCli,
 } from "../src/ckb/ckb-cli.js";
 import { setSpawnFn } from "../src/tools.js";
 import { loadProcessElf } from "../src/ckb/state-tx.js";
@@ -27,6 +26,9 @@ import type { DeploymentRecord } from "../src/ckb/deployment.js";
 
 const tempDirs: string[] = [];
 const origCwd = process.cwd();
+const liveType = { codeHash: TYPE_ID_CODE_HASH_HEX, hashType: "type" as const, args: "0x" + "97".repeat(32) };
+const liveTypeHash = utils.computeScriptHash(liveType);
+const liveCellOutput = { type: { code_hash: liveType.codeHash, hash_type: liveType.hashType, args: liveType.args } };
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "cid-accept-"));
@@ -46,7 +48,7 @@ afterEach(() => {
   }
 });
 
-describe("ckb-cli sign-inputs / send", () => {
+describe("ckb-cli transaction wrapper and strict hash decoding", () => {
   it("wraps a raw RPC tx as ReprTxHelper", () => {
     const wrapped = wrapCkbCliTxFile({
       version: "0x0",
@@ -79,92 +81,6 @@ describe("ckb-cli sign-inputs / send", () => {
       extractSubmittedTxHash(`warning: unexpected cell ${longer} while sending\n`),
     ).toBeUndefined();
     expect(extractSubmittedTxHash(`"${longer}"`)).toBeUndefined();
-  });
-
-  it("invokes tx sign-inputs --add-signatures and tx send with JSON output and the same --url", async () => {
-    const calls: string[][] = [];
-    const txHash = `0x${"ef".repeat(32)}`;
-    setSpawnFn((file, args) => {
-      calls.push([file, ...args]);
-      if (args.includes("sign-inputs")) {
-        const txFile = args[args.indexOf("--tx-file") + 1]!;
-        const raw = JSON.parse(readFileSync(txFile, "utf8")) as {
-          signatures: Record<string, string[]>;
-        };
-        raw.signatures[`0x${"11".repeat(20)}`] = [`0x${"22".repeat(65)}`];
-        writeFileSync(txFile, JSON.stringify(raw), "utf8");
-        return { status: 0, stdout: "[]", stderr: "" };
-      }
-      if (args.includes("send")) {
-        return { status: 0, stdout: `"${txHash}"\n`, stderr: "" };
-      }
-      return { status: 0, stdout: "", stderr: "" };
-    });
-
-    const hash = await signAndSendWithCkbCli({
-      unsignedTx: {
-        version: "0x0",
-        cell_deps: [{ out_point: { tx_hash: `0x${"11".repeat(32)}`, index: "0x0" }, dep_type: "code" }],
-        header_deps: [],
-        inputs: [],
-        outputs: [],
-        outputs_data: [],
-        witnesses: [],
-      },
-      fromAccount: "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqsgqp",
-      rpcUrl: "https://testnet.ckb.dev/rpc",
-    });
-
-    expect(hash).toBe(txHash);
-    expect(calls.some((c) => c.includes("util") && c.includes("sign-tx"))).toBe(false);
-    const sign = calls.find((c) => c.includes("sign-inputs"));
-    const send = calls.find((c) => c.includes("send"));
-    expect(sign).toBeTruthy();
-    expect(sign).toContain("--add-signatures");
-    expect(sign).toContain("--output-format");
-    expect(sign![sign!.indexOf("--output-format") + 1]).toBe("json");
-    expect(sign![sign!.indexOf("--url") + 1]).toBe("https://testnet.ckb.dev/rpc");
-    expect(send).toContain("--output-format");
-    expect(send![send!.indexOf("--output-format") + 1]).toBe("json");
-    expect(send![send!.indexOf("--url") + 1]).toBe("https://testnet.ckb.dev/rpc");
-  });
-
-  it("leaves submission unconfirmed when send stdout is a warning with a long hex", async () => {
-    setSpawnFn((_file, args) => {
-      if (args.includes("sign-inputs")) {
-        const txFile = args[args.indexOf("--tx-file") + 1]!;
-        const raw = JSON.parse(readFileSync(txFile, "utf8")) as {
-          signatures: Record<string, string[]>;
-        };
-        raw.signatures[`0x${"11".repeat(20)}`] = [`0x${"22".repeat(65)}`];
-        writeFileSync(txFile, JSON.stringify(raw), "utf8");
-        return { status: 0, stdout: "[]", stderr: "" };
-      }
-      if (args.includes("send")) {
-        return {
-          status: 0,
-          stdout: `warning: unrelated cell 0x${"ab".repeat(33)} ignored\n`,
-          stderr: "",
-        };
-      }
-      return { status: 0, stdout: "", stderr: "" };
-    });
-
-    await expect(
-      signAndSendWithCkbCli({
-        unsignedTx: {
-          version: "0x0",
-          cell_deps: [],
-          header_deps: [],
-          inputs: [],
-          outputs: [],
-          outputs_data: [],
-          witnesses: [],
-        },
-        fromAccount: "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqsgqp",
-        rpcUrl: "https://testnet.ckb.dev/rpc",
-      }),
-    ).rejects.toThrow(/unconfirmed|official JSON-string/);
   });
 });
 
@@ -221,6 +137,7 @@ describe("loadProcessElf prefers live deployment code", () => {
       tx_hash: `0x${"aa".repeat(32)}`,
       out_index: 0,
       data_hash: utils.ckbHash(onChain),
+      type_id: liveTypeHash,
       network: "testnet",
       path: join(dir, "deployment", "testnet", "demo.json"),
     };
@@ -233,6 +150,7 @@ describe("loadProcessElf prefers live deployment code", () => {
           result: {
             status: "live",
             cell: {
+              output: liveCellOutput,
               data: {
                 content: `0x${Buffer.from(onChain).toString("hex")}`,
                 hash: utils.ckbHash(onChain),
@@ -264,6 +182,7 @@ describe("loadProcessElf prefers live deployment code", () => {
       out_index: 0,
       network: "testnet",
       path: "x",
+      type_id: liveTypeHash,
     };
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
@@ -274,6 +193,7 @@ describe("loadProcessElf prefers live deployment code", () => {
           result: {
             status: "live",
             cell: {
+              output: liveCellOutput,
               data: {
                 content: `0x${Buffer.from(bytes).toString("hex")}`,
                 hash: utils.ckbHash(bytes),

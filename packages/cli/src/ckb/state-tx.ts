@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Input, Script } from "@ckb-lumos/base";
+import type { Input, Script, Transaction } from "@ckb-lumos/base";
 import { utils } from "@ckb-lumos/base";
 import { BI } from "@ckb-lumos/bi";
 import { getConfig } from "@ckb-lumos/config-manager";
@@ -20,7 +20,7 @@ import {
   type DeploymentRecord,
 } from "./deployment.js";
 import { generateTypeIdScript, scriptHash, TYPE_ID_CODE_HASH_HEX } from "./type-id.js";
-import { defaultPayerAddress, signAndSendWithCkbCli } from "./ckb-cli.js";
+import { defaultPayerAddress, isTxHashHex, signAndSendWithCkbCli } from "./ckb-cli.js";
 import { appendStateTypeId, type StoredStateTypeId } from "./state-store.js";
 
 export interface StateCreateInput {
@@ -70,7 +70,7 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   const dataHex = bytesToHex(stateData);
 
   const processCodeHash = record.type_id;
-  if (!processCodeHash) {
+  if (!isTxHashHex(processCodeHash)) {
     throw new CliError(
       `deployment record for ${input.contract}@${input.tag} has no type_id; deploy with Type ID`,
     );
@@ -124,20 +124,13 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   if (!secp) {
     throw new CliError("SECP256K1_BLAKE160 missing from lumos config");
   }
-  const cellDeps = [
+  const cellDeps: Transaction["cellDeps"] = [
+    { outPoint: { txHash: secp.TX_HASH, index: secp.INDEX }, depType: secp.DEP_TYPE },
     {
-      out_point: { tx_hash: secp.TX_HASH, index: secp.INDEX },
-      dep_type: secp.DEP_TYPE === "depGroup" ? "dep_group" : secp.DEP_TYPE,
+      outPoint: { txHash: record.tx_hash, index: toHexUint(record.out_index) },
+      depType: "code",
     },
   ];
-  // loadProcessElf already required a valid OutPoint + live code.
-  cellDeps.push({
-    out_point: {
-      tx_hash: record.tx_hash,
-      index: toHexUint(record.out_index),
-    },
-    dep_type: "code",
-  });
 
   const inputCap = inputs.reduce((s, c) => s + BI.from(c.cellOutput.capacity).toBigInt(), 0n);
   const change = inputCap - stateCap - fee;
@@ -145,47 +138,22 @@ export async function createProcessState(input: StateCreateInput): Promise<State
     throw new CliError("change below dust after fee for state create");
   }
 
-  const unsigned = {
+  const unsigned: Transaction = {
     version: "0x0",
-    cell_deps: cellDeps,
-    header_deps: [],
-    inputs: inputs.map((c) => ({
-      previous_output: {
-        tx_hash: c.outPoint!.txHash,
-        index: c.outPoint!.index,
-      },
-      since: "0x0",
-    })),
+    cellDeps,
+    headerDeps: [],
+    inputs: inputs.map((c) => ({ previousOutput: c.outPoint!, since: "0x0" })),
     outputs: [
-      {
-        capacity: toHexUint(stateCap),
-        lock: {
-          code_hash: processLock.codeHash,
-          hash_type: processLock.hashType,
-          args: processLock.args,
-        },
-        type: {
-          code_hash: typeScript.codeHash,
-          hash_type: typeScript.hashType,
-          args: typeScript.args,
-        },
-      },
-      {
-        capacity: toHexUint(change),
-        lock: {
-          code_hash: payerLock.codeHash,
-          hash_type: payerLock.hashType,
-          args: payerLock.args,
-        },
-        type: null,
-      },
+      { capacity: toHexUint(stateCap), lock: processLock, type: typeScript },
+      { capacity: toHexUint(change), lock: payerLock },
     ],
-    outputs_data: [dataHex, "0x"],
+    outputsData: [dataHex, "0x"],
     witnesses: inputs.map(() => "0x"),
   };
 
   const txHash = await signAndSendWithCkbCli({
     unsignedTx: unsigned,
+    fundingCells: inputs,
     fromAccount: payerAddress,
     rpcUrl: input.rpcUrl,
   });
@@ -220,7 +188,8 @@ export async function createProcessState(input: StateCreateInput): Promise<State
 
 /** True when the deployment record has a usable Process code OutPoint. */
 export function hasDeploymentOutPoint(record: DeploymentRecord): boolean {
-  return Boolean(record.tx_hash && /^0x[0-9a-fA-F]{64}$/.test(record.tx_hash));
+  return isTxHashHex(record.tx_hash) &&
+    Number.isInteger(record.out_index) && record.out_index >= 0 && record.out_index <= 0xffffffff;
 }
 
 /**
@@ -236,12 +205,9 @@ export async function loadProcessElf(
   record: DeploymentRecord,
   rpcUrl: string,
 ): Promise<Uint8Array> {
-  const localPath = resolveCompiledArtifact(cwd, contract);
-  const local = localPath ? loadElfBytes(localPath) : undefined;
-
   if (!hasDeploymentOutPoint(record)) {
     throw new CliError(
-      `deployment ${contract}@${record.version} has no Process code OutPoint (tx_hash); ` +
+      `deployment ${contract}@${record.version} has no valid Process code OutPoint (tx_hash and out_index); ` +
         `run \`cid process deploy\` before \`cid state create\` (local ELF alone is not enough for on-chain state creation)`,
     );
   }
@@ -251,33 +217,47 @@ export async function loadProcessElf(
     { tx_hash: record.tx_hash, index: toHexUint(record.out_index) },
     true,
   );
-  const cell = live.cell as { data?: { content?: string; hash?: string } } | undefined;
+  const cell = live.cell as {
+    output?: { type?: { code_hash?: unknown; hash_type?: unknown; args?: unknown } | null };
+    data?: { content?: string; hash?: string };
+  } | undefined;
   const content = cell?.data?.content;
-  if (!content || content === "0x") {
+  if (live.status !== "live" || typeof content !== "string" || !/^0x(?:[0-9a-fA-F]{2})+$/.test(content)) {
     throw new CliError(
       `Process ELF missing at build/release/${contract}; on-chain code cell ${record.tx_hash}#${record.out_index} has no data. Run \`cid process build\` then \`cid process deploy\`.`,
     );
   }
-  const onChain = hexToBytes(content);
-
-  if (local) {
-    const localHash = utilsCkbHash(local);
-    const onChainHash =
-      (typeof cell?.data?.hash === "string" && cell.data.hash) ||
-      record.data_hash ||
-      utilsCkbHash(onChain);
-    if (localHash.toLowerCase() !== onChainHash.toLowerCase()) {
-      throw new CliError(
-        `local build/release/${contract} (${localHash}) does not match deployed ${contract}@${record.version} ` +
-          `code at ${record.tx_hash}#${record.out_index} (${onChainHash}). ` +
-          `Remove or rebuild the local artifact, or deploy the local build before \`cid state create\`.`,
-      );
-    }
+  const codeType = cell?.output?.type;
+  if (
+    typeof codeType?.code_hash !== "string" ||
+    codeType.code_hash.toLowerCase() !== TYPE_ID_CODE_HASH_HEX ||
+    codeType.hash_type !== "type" ||
+    !isTxHashHex(codeType.args) ||
+    !isTxHashHex(record.type_id) ||
+    scriptHash({ codeHash: TYPE_ID_CODE_HASH_HEX, hashType: "type", args: codeType.args }).toLowerCase() !==
+      record.type_id.toLowerCase() ||
+    (record.type_id_args != null &&
+      (!isTxHashHex(record.type_id_args) || record.type_id_args.toLowerCase() !== codeType.args.toLowerCase()))
+  ) {
+    throw new CliError(
+      `live Process code at ${record.tx_hash}#${record.out_index} does not match the recorded deployment TYPE_ID for ${contract}@${record.version}`,
+    );
   }
 
+  const onChain = hexToBytes(content);
+  const onChainHash = utils.ckbHash(onChain);
+  for (const hash of [cell?.data?.hash, record.data_hash]) {
+    if (hash != null && (!isTxHashHex(hash) || hash.toLowerCase() !== onChainHash.toLowerCase())) {
+      throw new CliError(`live Process code data hash does not match deployment ${contract}@${record.version}`);
+    }
+  }
+  const localPath = resolveCompiledArtifact(cwd, contract);
+  if (localPath && utils.ckbHash(loadElfBytes(localPath)).toLowerCase() !== onChainHash.toLowerCase()) {
+    throw new CliError(
+      `local build/release/${contract} does not match deployed ${contract}@${record.version} ` +
+      `code at ${record.tx_hash}#${record.out_index}. Remove or rebuild the local artifact, ` +
+      `or deploy the local build before \`cid state create\`.`,
+    );
+  }
   return onChain;
-}
-
-function utilsCkbHash(bytes: Uint8Array): string {
-  return utils.ckbHash(bytes);
 }

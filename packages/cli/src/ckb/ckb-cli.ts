@@ -1,6 +1,13 @@
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { blockchain, utils, type Cell, type Script, type Transaction } from "@ckb-lumos/base";
+import { getConfig } from "@ckb-lumos/config-manager";
+import { parseAddress } from "@ckb-lumos/helpers";
+import { key } from "@ckb-lumos/hd";
+import { bytesToHex } from "@ckb-cid/intention";
+import { toRpcTx } from "./intention-tx.js";
+import { CkbRpc } from "./rpc.js";
 import type { NetworkName } from "../config.js";
 import { CliError } from "../util.js";
 import { CKB_CLI_INSTALL, requireBinary, runCommand, shouldInheritTty } from "../tools.js";
@@ -52,7 +59,7 @@ export function defaultPayerAddress(network: NetworkName): string {
   }
   const result = runCommand(
     "ckb-cli",
-    ["account", "list", "--output-format", "json"],
+    ["--local-only", "--output-format", "json", "account", "list"],
     { env: ckbCliEnv() },
   );
   if (result.status !== 0) {
@@ -182,85 +189,128 @@ export function assertSubmittedTxHash(
   return hash;
 }
 
+/** A state-create transaction has only one standard secp input group and
+ * one empty witness per input. ckb-cli signs that group; CID verifies the
+ * signature and submits its own unchanged transaction to the node. */
 export async function signAndSendWithCkbCli(opts: {
-  unsignedTx: Record<string, unknown>;
+  unsignedTx: Transaction;
+  fundingCells: Cell[];
   fromAccount: string;
   rpcUrl: string;
-  /** When set, send stdout must equal this hash or submission stays unconfirmed. */
-  expectedTxHash?: string;
 }): Promise<string> {
-  if (injectedSign) {
-    return injectedSign(opts.unsignedTx, opts.fromAccount);
+  const tx = opts.unsignedTx;
+  const payer = parseAddress(opts.fromAccount);
+  const standard = getConfig().SCRIPTS.SECP256K1_BLAKE160;
+  const lockHash = utils.computeScriptHash(payer);
+  if (
+    !standard ||
+    payer.codeHash !== standard.CODE_HASH ||
+    payer.hashType !== standard.HASH_TYPE ||
+    !/^0x[0-9a-f]{40}$/i.test(payer.args) ||
+    tx.inputs.length === 0 ||
+    tx.inputs.length !== opts.fundingCells.length ||
+    tx.witnesses.length !== tx.inputs.length ||
+    tx.witnesses.some((w) => w !== "0x") ||
+    opts.fundingCells.some((cell, i) =>
+      cell.data !== "0x" ||
+      cell.cellOutput.type != null ||
+      utils.computeScriptHash(cell.cellOutput.lock) !== lockHash ||
+      cell.outPoint?.txHash !== tx.inputs[i]?.previousOutput.txHash ||
+      cell.outPoint?.index !== tx.inputs[i]?.previousOutput.index)
+  ) {
+    throw new CliError("state create requires one standard secp payer group with empty witnesses");
   }
+
+  const expected = utils.ckbHash(blockchain.RawTransaction.pack(tx));
+  const unsignedRpc = toRpcTx(tx);
+  if (injectedSign) {
+    const response = await injectedSign(unsignedRpc, opts.fromAccount);
+    return assertSubmittedTxHash(JSON.stringify(response), expected);
+  }
+
   const dir = mkdtempSync(join(tmpdir(), "cid-ckb-cli-"));
   const txPath = join(dir, "tx.json");
   try {
-    writeFileSync(txPath, `${JSON.stringify(wrapCkbCliTxFile(opts.unsignedTx), null, 2)}\n`, "utf8");
-    const inheritTty = shouldInheritTty();
-    const env = ckbCliEnv();
-    // Same --url for sign and send so live cells / network match.
-    // Force JSON so send stdout is the official H256 string, not YAML/warnings.
+    writeFileSync(txPath, JSON.stringify(wrapCkbCliTxFile(unsignedRpc)), { mode: 0o600 });
     const sign = runCommand(
       "ckb-cli",
       [
-        "--url",
-        opts.rpcUrl,
-        "--output-format",
-        "json",
-        "tx",
-        "sign-inputs",
-        "--tx-file",
-        txPath,
-        "--from-account",
-        opts.fromAccount,
-        "--add-signatures",
+        "--url", opts.rpcUrl, "--output-format", "json",
+        "tx", "sign-inputs", "--tx-file", txPath,
+        "--from-account", opts.fromAccount, "--add-signatures",
       ],
-      { env, inheritTty },
+      { env: ckbCliEnv(), inheritTty: shouldInheritTty(), stdoutToStderr: true },
     );
     if (sign.status !== 0) {
-      throw new CliError(
-        `ckb-cli tx sign-inputs failed: ${sign.stderr || sign.stdout}`,
-      );
-    }
-    // Ensure the wrapper was updated in place (add-signatures).
-    try {
-      const after = JSON.parse(readFileSync(txPath, "utf8")) as {
-        signatures?: Record<string, unknown>;
-      };
-      const sigs = after.signatures ?? {};
-      if (Object.keys(sigs).length === 0) {
-        throw new CliError(
-          "ckb-cli tx sign-inputs returned success but wrote no signatures; pass --add-signatures and a keystore account",
-        );
-      }
-    } catch (err) {
-      if (err instanceof CliError) {
-        throw err;
-      }
-      throw new CliError(
-        `ckb-cli tx file unreadable after sign-inputs: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new CliError(`ckb-cli tx sign-inputs failed: ${sign.stderr || sign.stdout}`);
     }
 
-    const send = runCommand(
-      "ckb-cli",
-      [
-        "--url",
-        opts.rpcUrl,
-        "--output-format",
-        "json",
-        "tx",
-        "send",
-        "--tx-file",
-        txPath,
-      ],
-      { env, inheritTty },
-    );
-    if (send.status !== 0) {
-      throw new CliError(`ckb-cli tx send failed: ${send.stderr || send.stdout}`);
+    const signature = readPayerSignature(txPath, payer);
+    const zeroWitness = bytesToHex(blockchain.WitnessArgs.pack({ lock: "0x" + "00".repeat(65) }));
+    const signingMessage = new utils.CKBHasher()
+      .update(expected)
+      .update(utils.toBigUInt64LECompatible((zeroWitness.length - 2) / 2))
+      .update(zeroWitness);
+    // The remaining witnesses are empty but their lengths are still hashed.
+    for (let i = 1; i < tx.witnesses.length; i++) {
+      signingMessage.update(utils.toBigUInt64LECompatible(0));
     }
-    return assertSubmittedTxHash(send.stdout, opts.expectedTxHash);
+    let recovered: string;
+    try {
+      recovered = key.publicKeyToBlake160(key.recoverFromSignature(signingMessage.digestHex(), signature));
+    } catch {
+      throw new CliError("ckb-cli returned an invalid secp signature; no transaction submitted");
+    }
+    if (recovered.toLowerCase() !== payer.args.toLowerCase()) {
+      throw new CliError("ckb-cli signature does not match the payer and transaction; no transaction submitted");
+    }
+
+    const signed = toRpcTx({
+      ...tx,
+      witnesses: [
+        bytesToHex(blockchain.WitnessArgs.pack({ lock: signature })),
+        ...tx.witnesses.slice(1),
+      ],
+    });
+    // The ckb-cli tx-send wallet policy rejects custom output locks before
+    // reaching the node. Use the CKB RPC's custom-output mode instead;
+    // consensus, input, and signature validation still run on the node.
+    let result: unknown;
+    try {
+      result = await new CkbRpc(opts.rpcUrl).sendTransaction(signed, "passthrough");
+    } catch (err) {
+      throw new CliError(
+        `state submission unconfirmed for ${expected}; check this hash on the configured network before retrying (${err instanceof Error ? err.message : String(err)})`,
+      );
+    }
+    if (!isTxHashHex(result) || result.toLowerCase() !== expected.toLowerCase()) {
+      throw new CliError(
+        `state submission unconfirmed: RPC response does not match expected transaction ${expected}; check this hash before retrying`,
+      );
+    }
+    return expected;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function readPayerSignature(path: string, payer: Script): string {
+  try {
+    const after = JSON.parse(readFileSync(path, "utf8")) as {
+      signatures?: Record<string, unknown>;
+    };
+    const signatures = Object.entries(after.signatures ?? {});
+    const [lockArg, values] = signatures[0] ?? [];
+    if (
+      signatures.length === 1 &&
+      lockArg?.toLowerCase() === payer.args.toLowerCase() &&
+      Array.isArray(values) && values.length === 1 &&
+      typeof values[0] === "string" && /^0x[0-9a-fA-F]{130}$/.test(values[0])
+    ) {
+      return values[0];
+    }
+  } catch {
+    // Malformed signer output is not safe to submit.
+  }
+  throw new CliError("ckb-cli did not write exactly one valid signature for the state payer; no transaction submitted");
 }

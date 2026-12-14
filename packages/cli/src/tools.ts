@@ -13,7 +13,7 @@ export interface SpawnResult {
 export type SpawnFn = (
   file: string,
   args: string[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; inheritTty?: boolean },
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; inheritTty?: boolean; stdoutToStderr?: boolean },
 ) => SpawnResult;
 
 let injectedSpawn: SpawnFn | undefined;
@@ -41,6 +41,7 @@ export function runCommand(
     env?: NodeJS.ProcessEnv;
     input?: string;
     inheritTty?: boolean;
+    stdoutToStderr?: boolean;
   } = {},
 ): SpawnResult {
   if (injectedSpawn) {
@@ -52,7 +53,7 @@ export function runCommand(
     env: opts.env ?? process.env,
     encoding: "utf8",
     input: inherit ? undefined : opts.input,
-    stdio: inherit ? ["inherit", "pipe", "inherit"] : undefined,
+    stdio: inherit ? ["inherit", opts.stdoutToStderr ? 2 : "pipe", "inherit"] : undefined,
     maxBuffer: 32 * 1024 * 1024,
   });
   return {

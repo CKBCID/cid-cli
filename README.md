@@ -2,13 +2,14 @@
 
 TypeScript monorepo for a globally installable **CID** developer CLI. The binary name is `cid`.
 
-Phase 1 focuses on **Intention encode / send / status** with a generic payload interface accepting opaque bytes, plus **`cid process new`** to scaffold a generic Process project. Other Process / state / sequencer commands are wired into help but stubbed.
+The CLI covers **Intention encode / send / status**, Process lifecycle (`new|init|build|deploy|migrate|list`), state cells (`create|show`), the keyless sequencer (`cid-backend-daemon`), and sequencer register/unregister. Intention payload stays opaque `--payload-hex`.
 
 ## Packages
 
 | Package | Role |
 |---------|------|
 | `@ckb-cid/cli` | `cid` binary |
+| `@ckb-cid/ssri-ckb-vm` | Embedded CKB-VM SSRI host for `Process.init_state` |
 | `@ckb-cid/intention` | Shared `CidArgs` / `CidEntry` molecule encoder |
 | `@ckb-cid/intention-ccc` | CCC-based SDK for CID Intentions (browser + Node.js) |
 | `@ckb-cid/payload-blindbox` | Separate library: Spore blindbox payload encoder (not a CLI dependency) |
@@ -26,6 +27,8 @@ pnpm cid --help
 pnpm --filter @ckb-cid/cli exec npm link
 cid --help
 ```
+
+`pnpm build` compiles the embedded SSRI CKB-VM into `packages/cli/native/<platform>-<arch>/` for the current host. The published CLI layout ships artifacts for the platforms listed in [`packages/cli/native/SUPPORTED.md`](packages/cli/native/SUPPORTED.md) (currently `linux-x64` and `darwin-arm64`). From a Linux x86-64 host, `pnpm --filter @ckb-cid/ssri-ckb-vm run build:supported` builds both (Darwin via `cargo-zigbuild`). `cid --help` alone does not prove the VM loads — smoke-test a real guest on each supported host.
 
 Published global install (when packages are on npm):
 
@@ -131,8 +134,51 @@ on-chain verify expectations, build/test). Intention payload remains opaque
 existing **empty** directory; **refuses** a non-empty target so local work is
 not clobbered.
 
-Still stubbed: `process init|build|deploy|migrate|list`, `state *`, `sequencer *`,
-`register`, `unregister`.
+### process init / build / deploy / migrate / list
+
+```bash
+cid process init                  # confirm item-by-item (git, AGENTS.md, missing files)
+cid --json process init           # non-interactive: default name, apply every item
+cid process build                 # make -C contracts/<crate> build for every Makefile
+cid process deploy --contract demo_process --tag v0.1.0
+cid process migrate --contract demo_process --from-tag v0.1.0 --to-tag v0.1.1
+cid process list                  # reads deployment/<network>/<contract>.json
+```
+
+- **init** never overwrites existing files. If `ssri.rs` already exists without `Process.init_state`, it errors. Interactive asks for the project name. When the directory already has a Process scaffold (`Cargo.toml` / `contracts/`), that identity is reused so a second crate is not created from the directory name. `--json` / non-TTY uses the existing or directory default and applies every item.
+- **build** auto-runs `make prepare` if `riscv64imac-unknown-none-elf` is missing, continues after a crate failure, and exits non-zero if any crate failed.
+- **deploy / migrate** are live on-chain via locally installed [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). `ckb-cli` signs (no env private key). Type ID is the default. Network is **testnet** unless `--network mainnet` is explicit. Missing artifacts error (`cid process build`); missing `ckb-cinnabar` prints the install command (non-interactive does not install). `--from-tag` and `--to-tag` are required for migrate; type-id mode default `keep`.
+- **list** reads `deployment/` itself (does not shell out to `ckb-cinnabar list`). Default: every network, including consumed records.
+
+## State cells
+
+```bash
+cid state create --contract demo_process --tag v0.1.0
+cid state show
+cid state show 0x<process-type-id>
+```
+
+Creates a Process state cell on-chain (testnet unless `--network mainnet`). Official `ckb-cli tx sign-inputs` signs the standard payer inputs. CID verifies the signature and submits the transaction through the same CKB RPC, which supports the custom Process lock. CID records the state OutPoint only if the returned hash matches its locally computed raw transaction hash. If submission is unconfirmed, check that hash on the configured network before retrying. The selected deployment must have live code whose TYPE_ID matches the deployment record; a mismatched local build is rejected. `instance_salt` is generated when omitted. Initial data is the output of embedded CKB-VM `Process.init_state`; occupied capacity includes the init data and state TYPE_ID.
+
+Identity is the state cell **TYPE_ID** (script hash). `state show` looks up by Type ID on chain (lock, type, and data) even when the identity is not in the local store; a stored identity uses its stored network unless `--network` is passed. The CLI writes identities under the real ckb-cli home **`~/.ckb-cli`** (hyphen; override `CKB_CLI_HOME`), in `cid/state-type-ids.json`. There is no second `_` store.
+
+## Sequencer (official keyless daemon)
+
+The binary is **`cid-backend-daemon`** from [CKBCID/ckb-cid-backend-server](https://github.com/CKBCID/ckb-cid-backend-server). Install:
+
+```bash
+cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --bin cid-backend-daemon
+```
+
+```bash
+cid sequencer start     # foreground; records pid under ~/.ckb-cli/cid/sequencer.pid (does not pass CLI YAML CID_CONFIG)
+cid sequencer status    # local /healthz + recorded pid
+cid sequencer stop      # only a daemon this CLI started
+cid register            # POST /v1/processes (one stored Type ID auto; many require --state-type-id)
+cid unregister
+```
+
+Default registry is `http://127.0.0.1:9101`. Override with `--sequencer-url`. Missing daemon: ask to install; non-interactive errors.
 
 ## Doctor
 
@@ -153,13 +199,11 @@ pnpm test
 
 Encoding tests assert lock-args / blindbox bytes against serde_molecule golden vectors (no live chain, no keys). Scaffold tests write under a temp directory only.
 
-## Command surface (v1)
+## Command surface
 
-Implemented for real: `intention encode|send|status`, `process new`, `doctor`, full `--help` wiring.
+Implemented: `intention encode|send|status`, `process new|init|build|deploy|migrate|list`, `state create|show`, `sequencer start|status|stop`, `register`, `unregister`, `doctor`.
 
-Stubbed (help visible, exit non-zero): `process init|build|deploy|migrate|list`, `state *`, `sequencer *`, `register`, `unregister`.
-
-Out of scope / not implemented: state topup, Cinnabar consume, mainnet `intention send`.
+Out of scope: state topup, Cinnabar consume, mainnet `intention send`. The sequencer remains **keyless**.
 
 ## Protocol assumptions
 

@@ -96,6 +96,10 @@ describe("cid process new scaffold", () => {
     expect(mainRs).toContain('"Process.batch"');
     expect(mainRs).toContain('"Process.filter"');
     expect(mainRs).toContain('"Process.assemble"');
+    expect(mainRs).toContain('"Process.init_state"');
+    expect(readFileSync(join(target, "contracts/demo_process/src/ssri.rs"), "utf8")).toContain(
+      "init_state_handler",
+    );
 
     const classify = readFileSync(join(target, "contracts/demo_process/src/classify.rs"), "utf8");
     expect(classify).toContain("use demo_process_policy::");
@@ -197,7 +201,7 @@ describe("cid process new scaffold", () => {
     expect(dryRun).not.toMatch(/Entering directory '\/tmp\/[^']*\/with'/);
   });
 
-  it("wires through the CLI (json) and leaves other process commands stubbed", async () => {
+  it("wires through the CLI (json)", async () => {
     const parent = tempDir();
     const target = join(parent, "cli-wired");
     const program = buildProgram();
@@ -230,14 +234,6 @@ describe("cid process new scaffold", () => {
     expect(payload.command).toBe("process new");
     expect(payload.filesWritten).toContain("AGENTS.md");
     expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.batch");
-
-    const stubProgram = buildProgram();
-    stubProgram.exitOverride();
-    await expect(stubProgram.parseAsync(["node", "cid", "process", "init"])).rejects.toMatchObject({
-      message: expect.stringContaining("not implemented yet: cid process init"),
-    });
-    await expect(stubProgram.parseAsync(["node", "cid", "process", "build"])).rejects.toMatchObject({
-      message: expect.stringContaining("not implemented yet: cid process build"),
-    });
+    expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.init_state");
   });
 });

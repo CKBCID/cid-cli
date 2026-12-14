@@ -18,12 +18,14 @@
   "files": [
     "bin",
     "dist",
+    "native",
     "templates",
     "README.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "vitest run",
+    "build:native": "pnpm --dir ../ssri-ckb-vm run build",
+    "build": "pnpm run build:native && tsc -p tsconfig.json",
+    "test": "pnpm run build:native && vitest run",
     "test:watch": "vitest",
     "prepack": "pnpm build"
   },
@@ -36,6 +38,7 @@
     "@ckb-lumos/hd": "0.23.0",
     "@ckb-lumos/helpers": "0.23.0",
     "commander": "12.1.0",
+    "koffi": "2.12.1",
     "yaml": "2.6.1"
   },
   "devDependencies": {

@@ -41,7 +41,7 @@ cargo test -p {{POLICY_PACKAGE}}
 1. Customize `crates/{{POLICY_PACKAGE}}` (deposit minimum, fee rate, asset rules).
 2. Adjust SSRI / Verify in `contracts/{{CONTRACT_CRATE}}/src/` as needed.
 3. `cid process build`, then `cid process deploy --contract {{CONTRACT_CRATE}} --tag v0.1.0`.
-4. `cid state create --contract {{CONTRACT_CRATE}} --tag v0.1.0` to mint the state cell
+4. `cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0` to mint the state cell
    (`Process.init_state` supplies initial data). Point `processTypeHash` /
    `--process-type-hash` at the printed state TYPE_ID script hash.
 

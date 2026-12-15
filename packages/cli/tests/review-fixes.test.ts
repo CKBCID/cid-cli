@@ -231,7 +231,7 @@ describe("state show on-chain lookup", () => {
     }) as typeof fetch;
     const cap = captureStdout();
     try {
-      await program().parseAsync(["node", "cid", "--json", "state", "show", typeArgs]);
+      await program().parseAsync(["node", "cid", "--json", "process", "state", "show", typeArgs]);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -294,7 +294,7 @@ describe("state show on-chain lookup", () => {
     }) as typeof fetch;
     const cap = captureStdout();
     try {
-      await program().parseAsync(["node", "cid", "--json", "state", "show", typeId]);
+      await program().parseAsync(["node", "cid", "--json", "process", "state", "show", typeId]);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -348,7 +348,7 @@ describe("state show on-chain lookup", () => {
     }) as typeof fetch;
     const cap = captureStdout();
     try {
-      await program().parseAsync(["node", "cid", "--json", "state", "show", typeArgs]);
+      await program().parseAsync(["node", "cid", "--json", "process", "state", "show", typeArgs]);
     } finally {
       globalThis.fetch = origFetch;
     }

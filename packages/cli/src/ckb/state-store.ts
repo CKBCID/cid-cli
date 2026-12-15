@@ -79,7 +79,7 @@ export function findStoredState(
   const store = loadStateTypeIdStore(path);
   if (store.entries.length === 0) {
     throw new CliError(
-      `no Process state Type IDs in ${path}; run \`cid state create\` first`,
+      `no Process state Type IDs in ${path}; run \`cid process state create\` first`,
     );
   }
   if (selector) {

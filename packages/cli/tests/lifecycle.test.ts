@@ -382,7 +382,7 @@ describe("cid process list", () => {
   });
 });
 
-describe("cid register identity selection", () => {
+describe("cid sequencer register identity selection", () => {
   beforeEach(() => {
     const home = tempDir();
     process.env.CKB_CLI_HOME = home;
@@ -405,7 +405,7 @@ describe("cid register identity selection", () => {
     }) as typeof fetch;
     const cap = captureStdout();
     try {
-      await program().parseAsync(["node", "cid", "--json", "register"]);
+      await program().parseAsync(["node", "cid", "--json", "sequencer", "register"]);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -431,7 +431,7 @@ describe("cid register identity selection", () => {
       codeTypeIdArgs: `0x${"22".repeat(32)}`,
       createdAt: new Date().toISOString(),
     });
-    await expect(program().parseAsync(["node", "cid", "register"])).rejects.toThrow(
+    await expect(program().parseAsync(["node", "cid", "sequencer", "register"])).rejects.toThrow(
       /multiple Process state Type IDs/,
     );
   });

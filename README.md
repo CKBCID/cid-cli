@@ -2,7 +2,7 @@
 
 TypeScript monorepo for a globally installable **CID** developer CLI. The binary name is `cid`.
 
-The CLI covers **Intention encode / send / status**, Process lifecycle (`new|init|build|deploy|migrate|list`), state cells (`create|show`), the keyless sequencer (`cid-backend-daemon`), and sequencer register/unregister. Intention payload stays opaque `--payload-hex`.
+The CLI covers **Intention encode / send / status**, Process lifecycle (`new|init|build|deploy|migrate|list|state`), and the keyless sequencer (`start|status|stop|register|unregister` via `cid-backend-daemon`). Intention payload stays opaque `--payload-hex`.
 
 ## Packages
 
@@ -150,17 +150,17 @@ cid process list                  # reads deployment/<network>/<contract>.json
 - **deploy / migrate** are live on-chain via locally installed [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). `ckb-cli` signs (no env private key). Type ID is the default. Network is **testnet** unless `--network mainnet` is explicit. Missing artifacts error (`cid process build`); missing `ckb-cinnabar` prints the install command (non-interactive does not install). `--from-tag` and `--to-tag` are required for migrate; type-id mode default `keep`.
 - **list** reads `deployment/` itself (does not shell out to `ckb-cinnabar list`). Default: every network, including consumed records.
 
-## State cells
+## Process state cells
 
 ```bash
-cid state create --contract demo_process --tag v0.1.0
-cid state show
-cid state show 0x<process-type-id>
+cid process state create --contract demo_process --tag v0.1.0
+cid process state show
+cid process state show 0x<process-type-id>
 ```
 
 Creates a Process state cell on-chain (testnet unless `--network mainnet`). Official `ckb-cli tx sign-inputs` signs the standard payer inputs. CID verifies the signature and submits the transaction through the same CKB RPC, which supports the custom Process lock. CID records the state OutPoint only if the returned hash matches its locally computed raw transaction hash. If submission is unconfirmed, check that hash on the configured network before retrying. The selected deployment must have live code whose TYPE_ID matches the deployment record; a mismatched local build is rejected. `instance_salt` is generated when omitted. Initial data is the output of embedded CKB-VM `Process.init_state`; occupied capacity includes the init data and state TYPE_ID.
 
-Identity is the state cell **TYPE_ID** (script hash). `state show` looks up by Type ID on chain (lock, type, and data) even when the identity is not in the local store; a stored identity uses its stored network unless `--network` is passed. The CLI writes identities under the real ckb-cli home **`~/.ckb-cli`** (hyphen; override `CKB_CLI_HOME`), in `cid/state-type-ids.json`. There is no second `_` store.
+Identity is the state cell **TYPE_ID** (script hash). `process state show` looks up by Type ID on chain (lock, type, and data) even when the identity is not in the local store; a stored identity uses its stored network unless `--network` is passed. The CLI writes identities under the real ckb-cli home **`~/.ckb-cli`** (hyphen; override `CKB_CLI_HOME`), in `cid/state-type-ids.json`. There is no second `_` store.
 
 ## Sequencer (official keyless daemon)
 
@@ -171,11 +171,11 @@ cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --
 ```
 
 ```bash
-cid sequencer start     # foreground; records pid under ~/.ckb-cli/cid/sequencer.pid (does not pass CLI YAML CID_CONFIG)
-cid sequencer status    # local /healthz + recorded pid
-cid sequencer stop      # only a daemon this CLI started
-cid register            # POST /v1/processes (one stored Type ID auto; many require --state-type-id)
-cid unregister
+cid sequencer start       # foreground; records pid under ~/.ckb-cli/cid/sequencer.pid (does not pass CLI YAML CID_CONFIG)
+cid sequencer status      # local /healthz + recorded pid
+cid sequencer stop        # only a daemon this CLI started
+cid sequencer register    # POST /v1/processes (one stored Type ID auto; many require --state-type-id)
+cid sequencer unregister
 ```
 
 Default registry is `http://127.0.0.1:9101`. Override with `--sequencer-url`. Missing daemon: ask to install; non-interactive errors.
@@ -201,7 +201,7 @@ Encoding tests assert lock-args / blindbox bytes against serde_molecule golden v
 
 ## Command surface
 
-Implemented: `intention encode|send|status`, `process new|init|build|deploy|migrate|list`, `state create|show`, `sequencer start|status|stop`, `register`, `unregister`, `doctor`.
+Implemented: `intention encode|send|status`, `process new|init|build|deploy|migrate|list|state`, `sequencer start|status|stop|register|unregister`, `doctor`, `help`.
 
 Out of scope: state topup, Cinnabar consume, mainnet `intention send`. The sequencer remains **keyless**.
 

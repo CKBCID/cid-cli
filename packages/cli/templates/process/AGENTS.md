@@ -32,7 +32,7 @@ Workspace `default-members` is host-only (`{{POLICY_PACKAGE}}`) so plain
 | Process **type** | Built-in TYPE_ID (identity / Process Type ID) |
 | Intention `process_type_hash` | Script hash of that TYPE_ID **type** script (not the Process code hash) |
 | CID | Only checks type-hash presence in inputs **and** outputs |
-| `Process.assemble` | Returns option molecule `Transaction` (empty stdout = skip round; otherwise submit unchanged) |
+| `Process.assemble` | Returns a molecule `Transaction` for host finalization or empty stdout to skip the round |
 
 **Process lock args** (`ProcessLockArgs` in the policy crate):
 
@@ -100,11 +100,14 @@ the sequencer can pass stdout through unchanged.
 - Locates the live Process state cell via host indexer search (TYPE_ID prefix
   matched to Intention `process_type_hash`). Intention inputs are loaded live;
   a failed lookup aborts the round.
-- Scaffold leaves `cell_deps` empty so the host can merge submit deps (CID,
-  Process, any xUDT). Fee is sized with a reserve for those merged deps so the
-  submitted tx does not underpay after merge.
-- Backend **must not** rewrite witnesses / outputs except for the established
-  host cell_dep merge (+ fee already reserved above).
+- The scaffold leaves `cell_deps` empty and charges the Process cell for the
+  serialized transaction it returns. The host may merge `cell_deps` for CID,
+  Process, and any xUDT before submission.
+- After merging, the host recalculates the fee from the final transaction size.
+  It may reduce the recreated Process cell’s capacity by **only the shortfall**
+  between that fee and the existing Process debit. Repeating this check on the
+  same transaction leaves capacity unchanged. Preserve all other output fields
+  and witnesses.
 
 Host queries used during assemble are wrapped in `host.rs` (ckb-ssri-std syscalls).
 

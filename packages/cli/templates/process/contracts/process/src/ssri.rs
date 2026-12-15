@@ -26,13 +26,6 @@ const HANDLE_SIZE: u32 = 4;
 
 const SHANNONS_PER_BYTE: u64 = 100_000_000;
 
-/// Host submit path merges code `cell_deps` (CID + Process at minimum) after
-/// assemble. Fee is sized against that larger tx while leaving `cell_deps`
-/// empty here so the host-merge behaviour stays unchanged.
-const HOST_MERGED_CELL_DEP_RESERVE: u64 = 2;
-/// Packed molecule `CellDep` size (OutPoint 36 + dep_type 1).
-const CELL_DEP_MOLECULE_SIZE: u64 = 37;
-
 // Default lock code_hash for beneficiary outputs (placeholder for raw lock_args tests)
 const DEFAULT_LOCK_CODE_HASH: [u8; 32] = [
     0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
@@ -86,10 +79,6 @@ fn decode_context(bytes: &[u8]) -> Result<RoundContext, ProcessError> {
         return Ok(RoundContext::default());
     }
     serde_molecule::from_slice(bytes, false).map_err(|_| ProcessError::ReadFailed)
-}
-
-fn fee_sizing_molecule_len(tx_molecule_len: u64) -> u64 {
-    tx_molecule_len.saturating_add(HOST_MERGED_CELL_DEP_RESERVE.saturating_mul(CELL_DEP_MOLECULE_SIZE))
 }
 
 /// SSRI handler for `Process.init_state`.
@@ -282,7 +271,8 @@ pub fn assemble_handler(
     outputs_data.push(process_cell.data.clone());
     push_beneficiaries(&mut outputs, &mut outputs_data, &intentions);
 
-    // Leave cell_deps empty; host merges submit deps. Fee reserves that growth.
+    // Size the transaction with empty cell_deps. After merging dependencies,
+    // the host deducts only the final fee shortfall from the recreated Process cell.
     let sized = Transaction::new_builder()
         .raw(
             RawTransaction::new_builder()
@@ -294,7 +284,7 @@ pub fn assemble_handler(
         .witnesses(empty_witnesses().pack())
         .build();
 
-    let fee = fee_from_tx_molecule_len(fee_sizing_molecule_len(sized.as_slice().len() as u64));
+    let fee = fee_from_tx_molecule_len(sized.as_slice().len() as u64);
     let process_cap: u64 = process_cell.output.capacity().unpack();
     let occupied = occupied_capacity_shannons(&process_cell.output, process_cell.data.len());
     let recreate_cap = process_cap

@@ -65,9 +65,9 @@ the sequencer can pass stdout through unchanged.
 
 - **stdin:** empty
 - **stdout:** initial round **context** as raw bytes (Process-internal serde)
-- **Default:** empty `RoundContext` (no selected Intentions, no Process state
-  OutPoint). Record the live Process state cell OutPoint here (or in `handle`)
-  so `assemble` can load it via host queries.
+- **Default:** empty `RoundContext` (no selected Intentions).
+- Does **not** use host queries (executor MockHost). Live Process state is
+  resolved later in `assemble`.
 
 ### `Process.batch`
 
@@ -84,9 +84,9 @@ the sequencer can pass stdout through unchanged.
   (`context: Bytes` + `intentions: dynvec` of `IntentionCell`)
 - **stdout:** updated context as raw bytes
 - **Semantics:** Process classifies / selects Intentions and updates context.
-  The sequencer does **not** interpret selection — it only feeds cells and
-  forwards context. CID Type-ID ownership is not re-checked here (Sequencer
-  routes first).
+  The sequencer is only an engine — it feeds cells and forwards context; it
+  does **not** run business classification. Empty stdin is an error; an empty
+  intention list still has a molecule encoding.
 - Each `IntentionCell` is `{ out_point, output, data }` (packed molecule
   OutPoint / CellOutput + cell data).
 
@@ -97,10 +97,14 @@ the sequencer can pass stdout through unchanged.
   `Transaction` (`inputs`, `outputs`, `outputs_data`, `cell_deps`,
   `header_deps`, `witnesses`)
 - May spend all, some, or none of the Intentions that were fed this round.
-- Backend **must not** rewrite the returned bytes (including witnesses).
-- This scaffold returns none until context has both selected Intentions and a
-  Process state OutPoint; then it pays fee from the Process state cell.
-  Authors must still supply required code `cell_deps` (CID, Process, any xUDT).
+- Locates the live Process state cell via host indexer search (TYPE_ID prefix
+  matched to Intention `process_type_hash`). Intention inputs are loaded live;
+  a failed lookup aborts the round.
+- Scaffold leaves `cell_deps` empty so the host can merge submit deps (CID,
+  Process, any xUDT). Fee is sized with a reserve for those merged deps so the
+  submitted tx does not underpay after merge.
+- Backend **must not** rewrite witnesses / outputs except for the established
+  host cell_dep merge (+ fee already reserved above).
 
 Host queries used during assemble are wrapped in `host.rs` (ckb-ssri-std syscalls).
 

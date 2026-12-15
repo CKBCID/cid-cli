@@ -109,8 +109,14 @@ describe("cid process new scaffold", () => {
     expect(ssriRs).toContain("handle_handler");
     expect(ssriRs).toContain("BatchPlan");
     expect(ssriRs).toContain("HandleRequest");
+    expect(ssriRs).toContain("find_process_state");
+    expect(ssriRs).toContain("HOST_MERGED_CELL_DEP_RESERVE");
     expect(ssriRs).not.toContain("filter_handler");
     expect(ssriRs).not.toContain("batch_min");
+    expect(ssriRs).not.toContain("process_out_point");
+    expect(ssriRs).not.toContain("or_else");
+    expect(agents).toContain("host can merge submit deps");
+    expect(agents).not.toContain("Process state OutPoint");
 
     const classify = readFileSync(join(target, "contracts/demo_process/src/classify.rs"), "utf8");
     expect(classify).toContain("use demo_process_policy::");

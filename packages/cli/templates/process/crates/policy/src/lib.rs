@@ -13,9 +13,10 @@
 //! state cell's **lock args** so on-chain Verify / assemble can authenticate
 //! Intention locks without a backend-supplied CID Type ID.
 //!
-//! **Sequencer routing** still uses
-//! [`cid_intention_filter::intention_belongs_to_process`] before `Process.handle`
-//! (handle itself stays business-only and does not read Process state).
+//! The sequencer is only an engine: it routes Intentions by
+//! [`cid_intention_filter::intention_belongs_to_process`] and feeds them to
+//! `Process.handle`. Business classification belongs to the Process (`handle` /
+//! assemble) and on-chain Verify — not the sequencer.
 //!
 //! Intention payload bytes are opaque hex supplied by the caller (e.g. via
 //! `cid intention encode|send --payload-hex`). This crate does not encode
@@ -153,9 +154,9 @@ impl ProcessLockArgs {
 /// When `process_lock_code_hash` is `Some`, rejects beneficiaries whose
 /// `code_hash` equals that value (parity with on-chain Verify, which skips
 /// every output locked by this Process binary). `Process.handle` SSRI has no
-/// Process state / `load_script()`, so it passes `None`; Sequencers that know
-/// the live Process lock `code_hash` should call this helper (or
-/// [`classify_intention_excluding_process_lock`]) before assemble.
+/// Process state / `load_script()`, so it passes `None`; assemble / Verify pass
+/// the live Process lock `code_hash`. This is Process-owned policy — the
+/// sequencer must not run it.
 pub fn classify_intention(
     lock: &Script,
     capacity: u64,

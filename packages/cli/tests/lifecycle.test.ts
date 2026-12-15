@@ -96,7 +96,11 @@ describe("cid process init", () => {
     } finally {
       cap.restore();
     }
-    expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toContain("Process.init_state");
+    const agents = readFileSync(join(dir, "AGENTS.md"), "utf8");
+    expect(agents).toContain("Process.init_state");
+    expect(agents).toContain("Process.new_context");
+    expect(agents).toContain("Process.handle");
+    expect(agents).not.toContain("Process.filter");
     expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("cid process build");
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toMatch(/target/);
   });
@@ -128,7 +132,13 @@ describe("cid process init", () => {
       cap.restore();
     }
     expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("keep-me\n");
-    expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toContain("Process.init_state");
+    const agents = readFileSync(join(dir, "AGENTS.md"), "utf8");
+    expect(agents).toContain("Process.init_state");
+    expect(agents).toContain("Process.handle");
+    const mainRs = readFileSync(join(dir, "contracts/demo/src/main.rs"), "utf8");
+    expect(mainRs).toContain('"Process.new_context"');
+    expect(mainRs).toContain('"Process.handle"');
+    expect(mainRs).not.toContain('"Process.filter"');
   });
 
   it("supplements AGENTS.md instead of replacing it", async () => {

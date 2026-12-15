@@ -13,13 +13,17 @@ members = [
 ]
 
 [workspace.dependencies]
-# Shared CID protocol + filter wire format from the dispatcher monorepo.
+# Shared CID protocol + filter helpers from the dispatcher monorepo.
 # Bump `rev` when you intentionally track a newer protocol revision.
 cid-protocol = { git = "https://github.com/CKBCID/ckb-common-intention-dispatcher", rev = "{{DISPATCHER_REV}}", package = "cid-protocol" }
 cid-intention-filter = { git = "https://github.com/CKBCID/ckb-common-intention-dispatcher", rev = "{{DISPATCHER_REV}}", package = "cid-intention-filter" }
 
 ckb-cinnabar-verifier = { git = "https://github.com/ashuralyk/ckb-cinnabar", rev = "8cd49b0dea7306c61d2977a660491f896440251b" }
 ckb-ssri-std = { git = "https://github.com/ashuralyk/ckb-ssri-std", rev = "8c2c245" }
+
+# Process SSRI request/response codecs (serde_molecule tables / unions).
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_molecule = { version = "1.1", default-features = false, features = ["alloc"] }
 
 [profile.release]
 codegen-units = 1

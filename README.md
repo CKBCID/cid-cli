@@ -127,8 +127,10 @@ cid --json process new my-process
 
 Creates a **generic** CID Process Cargo workspace based on the dispatcher example
 (`cid_process_example` + policy crate), including `AGENTS.md` (SSRI interface,
-on-chain verify expectations, build/test). Intention payload remains opaque
-`--payload-hex` — the scaffold does **not** add a payload encoder.
+on-chain verify expectations, build/test). Scaffolded SSRI methods are
+`Process.new_context` / `batch` / `handle` / `assemble` / `init_state` with
+serde_molecule codecs (`handle` replaces the former `filter`). Intention payload
+remains opaque `--payload-hex` — the scaffold does **not** add a payload encoder.
 
 **Overwrite policy:** creates `./<name>` (or `--dir`) if missing; allows an
 existing **empty** directory; **refuses** a non-empty target so local work is

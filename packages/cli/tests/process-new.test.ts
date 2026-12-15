@@ -76,12 +76,15 @@ describe("cid process new scaffold", () => {
     expect(result.filesWritten).toContain(".gitignore");
 
     const agents = readFileSync(join(target, "AGENTS.md"), "utf8");
+    expect(agents).toContain("Process.new_context");
     expect(agents).toContain("Process.batch");
-    expect(agents).toContain("Process.filter");
+    expect(agents).toContain("Process.handle");
     expect(agents).toContain("Process.assemble");
+    expect(agents).toContain("serde_molecule");
     expect(agents).toContain("opaque hex");
     expect(agents).toContain("cid_process_example");
     expect(agents).toMatch(/not.*Spore blindbox Process/i);
+    expect(agents).not.toContain("Process.filter");
     expect(agents).not.toContain("{{");
     expect(agents).not.toContain("payload-blindbox");
     expect(agents).not.toContain("@ckb-cid/payload-blindbox");
@@ -90,16 +93,33 @@ describe("cid process new scaffold", () => {
     expect(rootCargo).toContain(`rev = "${DISPATCHER_REV}"`);
     expect(rootCargo).toContain("contracts/demo_process");
     expect(rootCargo).toContain("crates/demo-process-policy");
+    expect(rootCargo).toContain("serde_molecule");
     expect(rootCargo).not.toContain("{{");
 
     const mainRs = readFileSync(join(target, "contracts/demo_process/src/main.rs"), "utf8");
+    expect(mainRs).toContain('"Process.new_context"');
     expect(mainRs).toContain('"Process.batch"');
-    expect(mainRs).toContain('"Process.filter"');
+    expect(mainRs).toContain('"Process.handle"');
     expect(mainRs).toContain('"Process.assemble"');
     expect(mainRs).toContain('"Process.init_state"');
-    expect(readFileSync(join(target, "contracts/demo_process/src/ssri.rs"), "utf8")).toContain(
-      "init_state_handler",
-    );
+    expect(mainRs).not.toContain('"Process.filter"');
+    const ssriRs = readFileSync(join(target, "contracts/demo_process/src/ssri.rs"), "utf8");
+    expect(ssriRs).toContain("init_state_handler");
+    expect(ssriRs).toContain("new_context_handler");
+    expect(ssriRs).toContain("handle_handler");
+    expect(ssriRs).toContain("BatchPlan");
+    expect(ssriRs).toContain("HandleRequest");
+    expect(ssriRs).toContain("find_process_state");
+    expect(ssriRs).toContain("fee_from_tx_molecule_len(sized.as_slice().len() as u64)");
+    expect(ssriRs).not.toContain("HOST_MERGED_CELL_DEP_RESERVE");
+    expect(ssriRs).not.toContain("filter_handler");
+    expect(ssriRs).not.toContain("batch_min");
+    expect(ssriRs).not.toContain("process_out_point");
+    expect(ssriRs).not.toContain("or_else");
+    expect(agents).toContain("host may merge `cell_deps`");
+    expect(agents).toContain("only the shortfall");
+    expect(agents).not.toContain("submit unchanged");
+    expect(agents).not.toContain("Process state OutPoint");
 
     const classify = readFileSync(join(target, "contracts/demo_process/src/classify.rs"), "utf8");
     expect(classify).toContain("use demo_process_policy::");
@@ -234,6 +254,8 @@ describe("cid process new scaffold", () => {
     expect(payload.command).toBe("process new");
     expect(payload.filesWritten).toContain("AGENTS.md");
     expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.batch");
+    expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.handle");
+    expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.new_context");
     expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.init_state");
   });
 });

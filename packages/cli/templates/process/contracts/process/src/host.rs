@@ -46,7 +46,7 @@ pub fn get_cells_by_search_key(
 }
 
 /// Tip / header helpers. Pass the tip height the backend advertises (or a
-/// header-dep height from the draft tx).
+/// header-dep height from the assemble tx).
 pub fn header_by_number(block_number: u64) -> Result<Header, ProcessError> {
     get_header_by_number(block_number).map_err(|_| ProcessError::HostQueryFailed)
 }

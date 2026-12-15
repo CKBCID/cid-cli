@@ -16,6 +16,8 @@ cid-protocol = { workspace = true }
 {{POLICY_PACKAGE}} = { path = "../../crates/{{POLICY_PACKAGE}}" }
 cid-intention-filter = { workspace = true }
 ckb-ssri-std = { workspace = true }
+serde = { workspace = true }
+serde_molecule = { workspace = true }
 
 [features]
 default = []

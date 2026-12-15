@@ -14,12 +14,13 @@ import {
   startSequencerForeground,
   stopCliStartedSequencer,
 } from "../sequencer/daemon.js";
+import { registerRegisterCommands } from "./register.js";
 
 export function registerSequencerCommands(parent: Command, getGlobals: () => GlobalOpts): void {
   const seq = parent
     .command("sequencer")
     .description(
-      "Local keyless sequencer (official binary cid-backend-daemon from CKBCID/ckb-cid-backend-server)",
+      "Local keyless sequencer (cid-backend-daemon): start, status, stop, register, unregister",
     );
 
   seq
@@ -107,4 +108,6 @@ export function registerSequencerCommands(parent: Command, getGlobals: () => Glo
         ...info,
       });
     });
+
+  registerRegisterCommands(seq, getGlobals);
 }

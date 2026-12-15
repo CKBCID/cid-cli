@@ -196,7 +196,7 @@ export function hasDeploymentOutPoint(record: DeploymentRecord): boolean {
  * Prefer the selected deployment's live on-chain Process code so init_state
  * matches the lock / code dep. A local ELF that disagrees is rejected.
  *
- * On-chain `cid state create` always requires a valid deployment OutPoint and
+ * On-chain `cid process state create` always requires a valid deployment OutPoint and
  * verified live code before signing — a local ELF alone is not enough.
  */
 export async function loadProcessElf(
@@ -208,7 +208,7 @@ export async function loadProcessElf(
   if (!hasDeploymentOutPoint(record)) {
     throw new CliError(
       `deployment ${contract}@${record.version} has no valid Process code OutPoint (tx_hash and out_index); ` +
-        `run \`cid process deploy\` before \`cid state create\` (local ELF alone is not enough for on-chain state creation)`,
+        `run \`cid process deploy\` before \`cid process state create\` (local ELF alone is not enough for on-chain state creation)`,
     );
   }
 
@@ -256,7 +256,7 @@ export async function loadProcessElf(
     throw new CliError(
       `local build/release/${contract} does not match deployed ${contract}@${record.version} ` +
       `code at ${record.tx_hash}#${record.out_index}. Remove or rebuild the local artifact, ` +
-      `or deploy the local build before \`cid state create\`.`,
+      `or deploy the local build before \`cid process state create\`.`,
     );
   }
   return onChain;

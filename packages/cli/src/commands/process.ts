@@ -13,11 +13,12 @@ import {
 } from "../ckb/deployment.js";
 import { deployWithCinnabar, ensureCinnabar, migrateWithCinnabar } from "../ckb/cinnabar.js";
 import { defaultPayerAddress, ensureCkbCli } from "../ckb/ckb-cli.js";
+import { registerStateCommands } from "./state.js";
 
 export function registerProcessCommands(parent: Command, getGlobals: () => GlobalOpts): void {
   const processCmd = parent
     .command("process")
-    .description("Process lifecycle: scaffold, init, build, deploy, migrate, list");
+    .description("Process lifecycle: scaffold, init, build, deploy, migrate, list, state");
 
   processCmd
     .command("new")
@@ -230,4 +231,6 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
         records,
       });
     });
+
+  registerStateCommands(processCmd, getGlobals);
 }

@@ -34,7 +34,7 @@ function typeScriptHash(type: { code_hash: string; hash_type: string; args: stri
 
 /**
  * Look up a live Process state cell by Process Type ID (TYPE_ID script hash)
- * or by TYPE_ID args. Script hash is the identity printed by `cid state create`.
+ * or by TYPE_ID args. Script hash is the identity printed by `cid process state create`.
  */
 export async function lookupProcessStateCell(
   rpc: CkbRpc,

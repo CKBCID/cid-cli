@@ -10,7 +10,7 @@ Based on the dispatcher example Process
 
 | Path | Role |
 |------|------|
-| `contracts/{{CONTRACT_CRATE}}/` | RISC-V Process **lock** + SSRI (`Process.init_state` / `batch` / `filter` / `assemble`) |
+| `contracts/{{CONTRACT_CRATE}}/` | RISC-V Process **lock** + SSRI (`Process.new_context` / `batch` / `handle` / `assemble` / `init_state`) |
 | `crates/{{POLICY_PACKAGE}}/` | Process-owned business policy (deposit floor, fee, classification, lock args) |
 | `AGENTS.md` | Guidance for developers and coding agents working in this repo |
 

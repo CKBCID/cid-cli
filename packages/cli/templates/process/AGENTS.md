@@ -13,12 +13,12 @@ This tree was scaffolded by `cid process new` from the generic example Process i
 |------|------|
 | `contracts/{{CONTRACT_CRATE}}/` | On-chain Process **lock** binary + SSRI handlers |
 | `contracts/{{CONTRACT_CRATE}}/src/main.rs` | `cinnabar_main!` entry: Verify root + SSRI method table |
-| `contracts/{{CONTRACT_CRATE}}/src/ssri.rs` | `Process.init_state`, `Process.batch`, `Process.filter`, `Process.assemble` |
+| `contracts/{{CONTRACT_CRATE}}/src/ssri.rs` | `Process.new_context`, `Process.batch`, `Process.handle`, `Process.assemble`, `Process.init_state` |
 | `contracts/{{CONTRACT_CRATE}}/src/verify.rs` | On-chain lock verification (Create / Transfer / Burn) |
 | `contracts/{{CONTRACT_CRATE}}/src/classify.rs` | Packed-cell wrappers over policy classification |
 | `contracts/{{CONTRACT_CRATE}}/src/host.rs` | SSRI host-query SDK (`find_cell_by_out_point`, tip helpers, …) |
 | `contracts/{{CONTRACT_CRATE}}/src/deposit.rs` | Re-export of Process deposit minimum |
-| `crates/{{POLICY_PACKAGE}}/` | Process-owned policy shared by filter / assemble / Verify |
+| `crates/{{POLICY_PACKAGE}}/` | Process-owned policy shared by handle / assemble / Verify |
 | `Cargo.toml` | Workspace; pins `cid-protocol` + `cid-intention-filter` from the dispatcher git rev |
 
 Workspace `default-members` is host-only (`{{POLICY_PACKAGE}}`) so plain
@@ -32,7 +32,7 @@ Workspace `default-members` is host-only (`{{POLICY_PACKAGE}}`) so plain
 | Process **type** | Built-in TYPE_ID (identity / Process Type ID) |
 | Intention `process_type_hash` | Script hash of that TYPE_ID **type** script (not the Process code hash) |
 | CID | Only checks type-hash presence in inputs **and** outputs |
-| `Process.assemble` | Returns a **complete** molecule `Transaction` (submit unchanged) |
+| `Process.assemble` | Returns option molecule `Transaction` (empty stdout = skip round; otherwise submit unchanged) |
 
 **Process lock args** (`ProcessLockArgs` in the policy crate):
 
@@ -48,6 +48,11 @@ cid_code_hash[32] || cid_hash_type[1] || instance_salt[0..]
 
 Implementations live in `contracts/{{CONTRACT_CRATE}}/src/ssri.rs`.
 
+Wire codecs use **serde_molecule** (`to_vec` / `from_slice` with `is_struct = false`
+for tables). Context bytes that leave the Process as a return value (or enter
+`assemble`) are **raw** — not wrapped in an extra molecule `bytes` / table — so
+the sequencer can pass stdout through unchanged.
+
 ### `Process.init_state`
 
 - **stdin:** `instance_salt` (opaque bytes; may be empty)
@@ -56,28 +61,46 @@ Implementations live in `contracts/{{CONTRACT_CRATE}}/src/ssri.rs`.
   initial state. `cid process state create` runs this method in an embedded CKB-VM
   and writes the returned bytes as the state cell's data.
 
+### `Process.new_context`
+
+- **stdin:** empty
+- **stdout:** initial round **context** as raw bytes (Process-internal serde)
+- **Default:** empty `RoundContext` (no selected Intentions, no Process state
+  OutPoint). Record the live Process state cell OutPoint here (or in `handle`)
+  so `assemble` can load it via host queries.
+
 ### `Process.batch`
 
 - **stdin:** empty
-- **stdout:** 8 bytes LE = `batch_min` ‖ `batch_max` (scaffold default: `1` / `4`)
+- **stdout:** serde_molecule `BatchPlan` table:
+  - `max_intentions: u32` — max Intentions this round
+  - `order: Order` — `Asc` (0) / `Desc` (1), matching CKB indexer order
+  - `handle_size: u32` — Intentions per `handle` call
+- **Scaffold default:** `max_intentions = 4`, `order = Asc`, `handle_size = 4`
 
-### `Process.filter`
+### `Process.handle`
 
-- **stdin:** `cid_intention_filter` `FilterRequest` (routed Intention cells only)
-- **stdout:** `count:u32 LE || reason:i8 * count` (same order as input)
-- **Semantics:** per-cell business compliance only (deposit / asset / digest).
-  Does **not** re-check CID ownership — the Sequencer routes first.
-- Empty stdin → empty verdict list.
+- **stdin:** serde_molecule `HandleRequest` table
+  (`context: Bytes` + `intentions: dynvec` of `IntentionCell`)
+- **stdout:** updated context as raw bytes
+- **Semantics:** Process classifies / selects Intentions and updates context.
+  The sequencer does **not** interpret selection — it only feeds cells and
+  forwards context. CID Type-ID ownership is not re-checked here (Sequencer
+  routes first).
+- Each `IntentionCell` is `{ out_point, output, data }` (packed molecule
+  OutPoint / CellOutput + cell data).
 
 ### `Process.assemble`
 
-- **stdin:** packed molecule `Transaction` **draft** (Intention + Process state
-  out points; caller supplies required code `cell_deps`: CID, Process, any xUDT)
-- **stdout:** complete molecule `Transaction` (`inputs`, `outputs`, `outputs_data`,
-  `cell_deps`, `header_deps`, `witnesses`)
+- **stdin:** raw context bytes
+- **stdout:** empty = **none** (skip this round); otherwise complete molecule
+  `Transaction` (`inputs`, `outputs`, `outputs_data`, `cell_deps`,
+  `header_deps`, `witnesses`)
+- May spend all, some, or none of the Intentions that were fed this round.
 - Backend **must not** rewrite the returned bytes (including witnesses).
-- This scaffold pays fee from the Process state cell and rejects extra funding
-  inputs (`UnsupportedFundingLock` / 38).
+- This scaffold returns none until context has both selected Intentions and a
+  Process state OutPoint; then it pays fee from the Process state cell.
+  Authors must still supply required code `cell_deps` (CID, Process, any xUDT).
 
 Host queries used during assemble are wrapped in `host.rs` (ckb-ssri-std syscalls).
 
@@ -127,6 +150,7 @@ cid intention encode \
 
 **Do not** add a payload-encoder package to this project unless product requirements
 explicitly ask for one. How `--payload-hex` is produced is the caller’s job.
+`@ckb-cid/intention` only encodes molecule lock args.
 
 ## Build and test
 
@@ -151,9 +175,9 @@ and are not copied here. Wire integration tests when you have a local executor +
 
 1. Edit `crates/{{POLICY_PACKAGE}}` — `MIN_DEPOSIT_CAPACITY`, `FEE_RATE`,
    `classify_intention*`, `ProcessLockArgs`.
-2. Edit batch bounds and assemble behaviour in `ssri.rs` if your Process differs
-   from the 1..=4 CKB/xUDT deposit example.
-3. Keep Verify, filter, and assemble classification consistent (same policy SoT).
+2. Edit `BatchPlan` defaults and assemble behaviour in `ssri.rs` if your Process
+   differs from the 1..=4 CKB/xUDT deposit example.
+3. Keep Verify, handle, and assemble classification consistent (same policy SoT).
 4. Deploy a **new** Process code cell (new code Type ID) when Verify/lock-args change
    incompatibly; do not in-place swap code under an existing Type ID if it would
    strand legacy state cells (see dispatcher `docs/process-example-usage.md`).

@@ -1,6 +1,6 @@
 {
   "name": "@ckb-cid/cli",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Globally installable CID developer CLI (`cid`)",
   "type": "module",
   "bin": {

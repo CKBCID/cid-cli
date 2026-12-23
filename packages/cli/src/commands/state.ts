@@ -72,7 +72,6 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         ok: true,
         command: "state create",
         network,
-        payer,
         store: stateTypeIdStorePath(),
         ckbCliHome: ckbCliHome(),
         ...result,

@@ -17,6 +17,7 @@ const tempDirs: string[] = [];
 const origCwd = process.cwd();
 const origCliHome = process.env.CKB_CLI_HOME;
 const origPath = process.env.PATH;
+const origCinnabarBin = process.env.CID_CINNABAR_BIN;
 
 function tempDir(): string {
   // The build mocks compare paths against process.cwd(), which resolves macOS /var symlinks.
@@ -79,6 +80,11 @@ afterEach(() => {
     process.env.CKB_CLI_HOME = origCliHome;
   }
   process.env.PATH = origPath;
+  if (origCinnabarBin === undefined) {
+    delete process.env.CID_CINNABAR_BIN;
+  } else {
+    process.env.CID_CINNABAR_BIN = origCinnabarBin;
+  }
   while (tempDirs.length) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -250,9 +256,10 @@ describe("cid process deploy / migrate", () => {
     mkdirSync(join(dir, "build", "release"), { recursive: true });
     writeFileSync(join(dir, "build", "release", "simple_orderbook"), "elf");
     fakeBin(dir, "ckb-cli");
-    fakeBin(dir, "ckb-cinnabar", cinnabarScript);
+    const cinnabar = fakeBin(dir, "ckb-cinnabar", cinnabarScript);
     process.chdir(dir);
     process.env.PATH = `${dir}:/usr/bin:/bin`;
+    process.env.CID_CINNABAR_BIN = cinnabar;
     setCkbCliAddressFn(() => {
       throw new Error("deploy must not select a default account");
     });
@@ -408,12 +415,18 @@ echo "Transaction hash: 0x1234"
     expect(calls[1]?.[0]).toBe("--json");
   });
 
-  it("deploy asks to install cinnabar when the binary is missing (non-interactive errors)", async () => {
+  it("deploy errors when the embedded cinnabar override is missing (does not cargo-install)", async () => {
     const dir = tempDir();
     mkdirSync(join(dir, "build", "release"), { recursive: true });
     writeFileSync(join(dir, "build", "release", "demo"), "elf");
     process.chdir(dir);
     process.env.PATH = `${dir}:/usr/bin:/bin`;
+    process.env.CID_CINNABAR_BIN = join(dir, "missing-ckb-cinnabar");
+    const cargo: string[] = [];
+    setSpawnFn((file, args) => {
+      cargo.push([file, ...args].join(" "));
+      return { status: 0, stdout: "", stderr: "" };
+    });
     await expect(
       program().parseAsync([
         "node",
@@ -428,7 +441,8 @@ echo "Transaction hash: 0x1234"
         "--payer-address",
         payer,
       ]),
-    ).rejects.toThrow(/ckb-cinnabar is not installed/);
+    ).rejects.toThrow(/CID_CINNABAR_BIN is set to .*missing-ckb-cinnabar/);
+    expect(cargo.some((c) => c.startsWith("cargo "))).toBe(false);
   });
 });
 

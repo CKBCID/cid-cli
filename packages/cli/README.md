@@ -18,18 +18,18 @@ cid --help
 
 `cid --help` lists the top-level commands. `cid help <command>` (or `cid <command> --help`) lists that command's flags. Top-level options `--config`, `--network`, and `--json` are accepted before or after the subcommand.
 
-`cid --version` and `cid --help` do not load the embedded CKB-VM. `cid process state create` does.
+`cid --version` and `cid --help` do not load the embedded CKB-VM. `cid process state create` does. `cid process deploy` and `cid process migrate` run the embedded `ckb-cinnabar` binary for the current platform.
 
 ## Supported platforms
 
-The npm package ships an embedded CKB-VM library for these platforms (matched to the Node process that runs `cid`):
+The npm package ships an embedded CKB-VM library and an embedded `ckb-cinnabar` binary for these platforms (matched to the Node process that runs `cid`):
 
-| Key | OS | CPU | Library |
-| --- | --- | --- | --- |
-| `linux-x64` | Linux | x86-64 | `libssri_ckb_vm.so` |
-| `darwin-arm64` | macOS | Apple Silicon (ARM64) | `libssri_ckb_vm.dylib` |
+| Key | OS | CPU | CKB-VM library | Cinnabar binary |
+| --- | --- | --- | --- | --- |
+| `linux-x64` | Linux | x86-64 | `libssri_ckb_vm.so` | `ckb-cinnabar` |
+| `darwin-arm64` | macOS | Apple Silicon (ARM64) | `libssri_ckb_vm.dylib` | `ckb-cinnabar` |
 
-Other combinations (for example `darwin-x64`, `linux-arm64`, `win32-x64`) are not in the shipped npm layout. The same list is in `native/SUPPORTED.md` inside the package.
+Other combinations (for example `darwin-x64`, `linux-arm64`, `win32-x64`) are not in the shipped npm layout. The same list is in `native/SUPPORTED.md` inside the package. Set `CID_CINNABAR_BIN` only when you need to override the embedded Cinnabar executable. The Linux `ckb-cinnabar` binary needs OpenSSL 3 (`libssl.so.3` / `libcrypto.so.3`). Build the Darwin ARM64 Cinnabar binary on macOS ARM64 as described in `native/SUPPORTED.md`.
 
 ## Config
 
@@ -226,7 +226,7 @@ Deploy and migrate expect an existing `build/release/<contract>` and leave the b
 
 ### process deploy
 
-Deploy a compiled Process contract with a local [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). Choose a funded `ckb-cli` account for each deployment. **`--payer-address` is required**, including when you have only one account. Update older scripts to pass it explicitly.
+Deploy a compiled Process contract with the embedded [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar) binary. Choose a funded `ckb-cli` account for each deployment. **`--payer-address` is required**, including when you have only one account. Update older scripts to pass it explicitly.
 
 ```bash
 ckb-cli account list
@@ -249,11 +249,11 @@ Use testnet addresses (`ckt1…`) by default. For mainnet, pass `--network mainn
 
 With `cid --json`, deployment reports the selected addresses in `payer` and `contractOwner`. Both deploy and migrate check `ckb-cinnabar --help` before submitting. The `cinnabar` field contains the tool's JSON object when supported or its text output on older builds. CID makes a single deployment or migration attempt.
 
-Missing tools: on a terminal, `ckb-cinnabar` can be installed with `cargo install --git https://github.com/ashuralyk/ckb-cinnabar --locked` after a yes/no prompt. Non-interactive runs print that command and exit. `ckb-cli` is not auto-installed; put it on `PATH` ([releases](https://github.com/nervosnetwork/ckb-cli/releases)).
+`ckb-cinnabar` is shipped inside the CLI package for supported platforms; deploy and migrate do not look it up on `PATH` and do not prompt to `cargo install` it. `ckb-cli` is still required for signing and is not auto-installed; put it on `PATH` ([releases](https://github.com/nervosnetwork/ckb-cli/releases)).
 
 ### process migrate
 
-Migrate a Process code cell in place via `ckb-cinnabar`. The owner recorded for `--from-tag` signs and pays for the migration, even if another account paid for deployment. The network default and artifact rules match deploy.
+Migrate a Process code cell in place via the embedded `ckb-cinnabar` binary. The owner recorded for `--from-tag` signs and pays for the migration, even if another account paid for deployment. The network default and artifact rules match deploy.
 
 ```bash
 cid process migrate --contract my_process --from-tag v0.1.0 --to-tag v0.1.1
@@ -384,6 +384,6 @@ cid doctor
 cid doctor --json
 ```
 
-Checks the config file, `cidLock`, whether `processTypeHash` is set, package resolution for `@ckb-cid/intention` and `@ckb-cid/cli`, the `cid` bin entry, and RPC reachability (`get_tip_block_number` on `rpcUrl`). A sequencer does not have to be running. A missing config file and an unreachable RPC are reported and still leave exit status 0 when those two packages resolve. Exit status 1 means one of those packages could not be resolved.
+Checks the config file, `cidLock`, whether `processTypeHash` is set, package resolution for `@ckb-cid/intention` and `@ckb-cid/cli`, the `cid` bin entry, the embedded `ckb-cinnabar` binary, whether `ckb-cli` is on `PATH`, and RPC reachability (`get_tip_block_number` on `rpcUrl`). A sequencer does not have to be running. A missing config file, an unreachable RPC, and a missing `ckb-cli` are reported and still leave exit status 0 when the two packages resolve and the embedded Cinnabar binary runs. Exit status 1 means one of those packages could not be resolved or the embedded Cinnabar binary is missing or failed `--help`.
 
 `processTypeHash` is optional for doctor and required for `intention encode` / `intention send` unless you pass `--process-type-hash`.

@@ -5,18 +5,11 @@ import koffi from "koffi";
 import { CliError } from "../util.js";
 import {
   isSupportedNativePlatform,
+  nativePlatformKey,
   SUPPORTED_NATIVE_PLATFORMS,
 } from "./native-platforms.js";
 
-export { isSupportedNativePlatform, SUPPORTED_NATIVE_PLATFORMS };
-
-/** npm / Node platform key used under `packages/cli/native/<platform>/`. */
-export function nativePlatformKey(
-  platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch,
-): string {
-  return `${platform}-${arch}`;
-}
+export { isSupportedNativePlatform, nativePlatformKey, SUPPORTED_NATIVE_PLATFORMS };
 
 export function nativeLibFileName(platform: NodeJS.Platform = process.platform): string {
   switch (platform) {

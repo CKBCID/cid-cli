@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_TESTNET_CID_LOCK } from "../src/config.js";
 import { setInteractiveOverride } from "../src/io.js";
 import {
-  CINNABAR_INSTALL,
   requireBinary,
   setForegroundFn,
   setSpawnFn,
@@ -19,7 +18,8 @@ import { createProcessState } from "../src/ckb/state-tx.js";
 import { appendStateTypeId } from "../src/ckb/state-store.js";
 import { startSequencerForeground } from "../src/sequencer/daemon.js";
 import { runProcessInit } from "../src/scaffold/process-init.js";
-import { invokeCinnabar, setCinnabarFn } from "../src/ckb/cinnabar.js";
+import { invokeCinnabar, resolveCinnabarBin, setCinnabarFn } from "../src/ckb/cinnabar.js";
+import { resolveEmbeddedCinnabarBin } from "../src/ckb/native-cinnabar.js";
 import { buildProgram } from "../src/index.js";
 import { Command } from "commander";
 
@@ -28,6 +28,7 @@ const origCliHome = process.env.CKB_CLI_HOME;
 const origPath = process.env.PATH;
 const origCidConfig = process.env.CID_CONFIG;
 const origSeqBin = process.env.CID_SEQUENCER_BIN;
+const origCinnabarBin = process.env.CID_CINNABAR_BIN;
 const origCwd = process.cwd();
 
 function tempDir(): string {
@@ -90,6 +91,11 @@ afterEach(() => {
   } else {
     process.env.CID_SEQUENCER_BIN = origSeqBin;
   }
+  if (origCinnabarBin === undefined) {
+    delete process.env.CID_CINNABAR_BIN;
+  } else {
+    process.env.CID_CINNABAR_BIN = origCinnabarBin;
+  }
   while (tempDirs.length) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -136,8 +142,8 @@ describe("requireBinary install prompt", () => {
     let question = "";
     await expect(
       requireBinary({
-        name: "ckb-cinnabar",
-        install: CINNABAR_INSTALL,
+        name: "cid-backend-daemon",
+        install: "cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --bin cid-backend-daemon",
         globals: { json: false },
         prompt: {
           confirm: async (q) => {
@@ -147,9 +153,9 @@ describe("requireBinary install prompt", () => {
           prompt: async (_q, d) => d,
         },
       }),
-    ).rejects.toThrow(/ckb-cinnabar is required/);
+    ).rejects.toThrow(/cid-backend-daemon is required/);
     expect(question).toMatch(/Install now/);
-    expect(question).toContain("ckb-cinnabar");
+    expect(question).toContain("cid-backend-daemon");
   });
 
   it("does not auto-install when non-interactive", async () => {
@@ -444,13 +450,30 @@ describe("state create missing ELF error", () => {
   });
 });
 
-describe("cinnabar missing on PATH still errors non-interactively", () => {
-  it("does not spawn cargo install under --json", async () => {
+describe("embedded cinnabar", () => {
+  it("resolves the packaged binary without requiring ckb-cinnabar on PATH", () => {
+    const embedded = resolveEmbeddedCinnabarBin();
+    expect(embedded).toBeTruthy();
+    expect(resolveCinnabarBin()).toBe(embedded);
+  });
+
+  it("restores the executable bit when pack drops it", () => {
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o644);
+    process.env.CID_CINNABAR_BIN = bin;
+    expect(resolveCinnabarBin()).toBe(bin);
+    expect(statSync(bin).mode & 0o111).not.toBe(0);
+  });
+
+  it("does not spawn cargo install when the override binary is missing", async () => {
     const dir = tempDir();
     mkdirSync(join(dir, "build", "release"), { recursive: true });
     writeFileSync(join(dir, "build", "release", "demo"), "elf");
     process.chdir(dir);
     process.env.PATH = `${dir}:/usr/bin:/bin`;
+    process.env.CID_CINNABAR_BIN = join(dir, "missing-ckb-cinnabar");
     const cargo: string[] = [];
     setSpawnFn((file, args) => {
       cargo.push([file, ...args].join(" "));
@@ -470,7 +493,7 @@ describe("cinnabar missing on PATH still errors non-interactively", () => {
         "--payer-address",
         "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygfhutwy",
       ]),
-    ).rejects.toThrow(/ckb-cinnabar is not installed/);
+    ).rejects.toThrow(/CID_CINNABAR_BIN is set to .*missing-ckb-cinnabar/);
     expect(cargo.some((c) => c.startsWith("cargo "))).toBe(false);
   });
 });

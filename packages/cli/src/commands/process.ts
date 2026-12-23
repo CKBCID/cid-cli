@@ -130,7 +130,7 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
   processCmd
     .command("deploy")
     .description(
-      "Deploy a compiled Process contract on-chain via locally installed ckb-cinnabar. " +
+      "Deploy a compiled Process contract on-chain via the embedded ckb-cinnabar binary. " +
         "ckb-cli signs (no env private key). Type ID by default. Testnet unless --network mainnet.",
     )
     .requiredOption("--contract <name>", "contract crate / binary name")
@@ -187,7 +187,7 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
   processCmd
     .command("migrate")
     .description(
-      "Migrate a Process code cell in place via ckb-cinnabar. " +
+      "Migrate a Process code cell in place via the embedded ckb-cinnabar binary. " +
         "--from-tag and --to-tag required. Type-ID mode default keep. ckb-cli signs; testnet unless --network mainnet.",
     )
     .requiredOption("--contract <name>", "contract crate / binary name")

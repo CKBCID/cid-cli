@@ -19,6 +19,33 @@ afterEach(() => {
   }
 });
 
+function nativeCinnabarName(key: string): string {
+  return key.startsWith("win32") ? "ckb-cinnabar.exe" : "ckb-cinnabar";
+}
+
+function detectBinFormat(buf: Buffer): "elf" | "macho" | "pe" | "unknown" {
+  if (buf.length >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) {
+    return "elf";
+  }
+  if (buf.length >= 4) {
+    const le = buf.readUInt32LE(0);
+    const be = buf.readUInt32BE(0);
+    if (le === 0xfeedfacf || be === 0xfeedfacf || le === 0xcffaedfe || be === 0xcffaedfe) {
+      return "macho";
+    }
+  }
+  if (buf.length >= 2 && buf[0] === 0x4d && buf[1] === 0x5a) {
+    return "pe";
+  }
+  return "unknown";
+}
+
+function expectedCinnabarFormat(key: string): "elf" | "macho" | "pe" {
+  if (key.startsWith("darwin")) return "macho";
+  if (key.startsWith("win32")) return "pe";
+  return "elf";
+}
+
 function packCleanCliLayout(): string {
   const dir = mkdtempSync(join(tmpdir(), "cid-native-pack-"));
   tempDirs.push(dir);
@@ -44,6 +71,14 @@ describe("clean published layout native SSRI", () => {
           ? "ssri_ckb_vm.dll"
           : "libssri_ckb_vm.so";
       expect(existsSync(join(cliRoot, "native", key, name))).toBe(true);
+      const cinnabarPath = join(cliRoot, "native", key, nativeCinnabarName(key));
+      const hostKey = `${process.platform}-${process.arch}`;
+      if (key === hostKey) {
+        expect(existsSync(cinnabarPath), `missing host embedded cinnabar: ${cinnabarPath}`).toBe(true);
+      }
+      if (existsSync(cinnabarPath)) {
+        expect(detectBinFormat(readFileSync(cinnabarPath))).toBe(expectedCinnabarFormat(key));
+      }
     }
   });
 
@@ -91,7 +126,13 @@ if (Buffer.from(pipe).toString("utf8") !== "non-empty-init-state") {
   throw new Error("pipe guest failed: " + Buffer.from(pipe).toString("utf8"));
 }
 
-console.log(JSON.stringify({ ok: true, platform: key, lib }));
+const cinnabar = await import(pathToFileURL(join(layout, "dist/ckb/native-cinnabar.js")).href);
+const cinnabarBin = cinnabar.resolveCinnabarBin();
+if (!cinnabarBin || !cinnabarBin.includes(join(layout, "native", key))) {
+  throw new Error("embedded cinnabar not resolved under clean layout: " + cinnabarBin);
+}
+
+console.log(JSON.stringify({ ok: true, platform: key, lib, cinnabar: cinnabarBin }));
 `,
       "utf8",
     );
@@ -106,8 +147,13 @@ console.log(JSON.stringify({ ok: true, platform: key, lib }));
     });
     expect(result.status, result.stderr || result.stdout).toBe(0);
     const line = (result.stdout || "").trim().split("\n").at(-1) || "";
-    const payload = JSON.parse(line) as { ok: boolean; platform: string; lib: string };
+    const payload = JSON.parse(line) as { ok: boolean; platform: string; lib: string; cinnabar: string };
     expect(payload.ok).toBe(true);
     expect(payload.lib).toContain(join(layout, "native", payload.platform));
+    expect(payload.cinnabar).toContain(join(layout, "native", payload.platform));
+    const help = spawnSync(payload.cinnabar, ["--help"], { encoding: "utf8" });
+    expect(help.status, help.stderr || help.stdout).toBe(0);
+    expect(help.stdout).toMatch(/deploy/);
+    expect(help.stdout).toMatch(/--json/);
   });
 });

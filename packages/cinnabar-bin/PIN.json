@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/ashuralyk/ckb-cinnabar.git",
+  "rev": "bf14b848f3a015cef40b613186f88d21bea9313f",
+  "package": "ckb-cinnabar",
+  "bin": "ckb-cinnabar"
+}

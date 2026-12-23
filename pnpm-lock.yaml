@@ -8,6 +8,8 @@ importers:
 
   .: {}
 
+  packages/cinnabar-bin: {}
+
   packages/cli:
     dependencies:
       '@ckb-cid/intention':

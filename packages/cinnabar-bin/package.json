@@ -1,0 +1,13 @@
+{
+  "name": "@ckb-cid/cinnabar-bin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pinned ckb-cinnabar binaries embedded in @ckb-cid/cli",
+  "scripts": {
+    "build": "node ./scripts/build.mjs",
+    "build:darwin-arm64": "node ./scripts/build.mjs --target aarch64-apple-darwin --platform darwin-arm64",
+    "build:supported": "pnpm run build && pnpm run build:darwin-arm64",
+    "test:copy-native": "node ./scripts/copy-native.test.mjs",
+    "test": "pnpm run test:copy-native"
+  }
+}

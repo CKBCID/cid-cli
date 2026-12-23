@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Input, Script, Transaction } from "@ckb-lumos/base";
 import { utils } from "@ckb-lumos/base";
 import { BI } from "@ckb-lumos/bi";
-import { getConfig } from "@ckb-lumos/config-manager";
+import { getConfig, predefined } from "@ckb-lumos/config-manager";
 import { parseAddress } from "@ckb-lumos/helpers";
 import { bytesToHex, hexToBytes } from "@ckb-cid/intention";
 import type { CidConfig, NetworkName } from "../config.js";
@@ -20,13 +20,14 @@ import {
   type DeploymentRecord,
 } from "./deployment.js";
 import { generateTypeIdScript, scriptHash, TYPE_ID_CODE_HASH_HEX } from "./type-id.js";
-import { defaultPayerAddress, isTxHashHex, signAndSendWithCkbCli } from "./ckb-cli.js";
+import { isTxHashHex, signAndSendWithCkbCli } from "./ckb-cli.js";
 import { appendStateTypeId, type StoredStateTypeId } from "./state-store.js";
 
 export interface StateCreateInput {
   contract: string;
   tag: string;
   instanceSalt?: string;
+  payerAddress: string;
   network: NetworkName;
   config: CidConfig;
   cwd: string;
@@ -42,12 +43,32 @@ export interface StateCreateResult {
   lock: Script;
   data: string;
   instanceSalt: string;
+  payer: string;
   codeTypeId?: string | null;
   codeTypeIdArgs?: string | null;
 }
 
 export async function createProcessState(input: StateCreateInput): Promise<StateCreateResult> {
   ensureLumosConfig(input.network);
+  const payerAddress = input.payerAddress.trim();
+  const addressConfig = input.network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
+  let payerLock: Script;
+  try {
+    payerLock = parseAddress(payerAddress, { config: addressConfig });
+  } catch {
+    throw new CliError(
+      `--payer-address must be a valid ${input.network} address (${addressConfig.PREFIX}1…)`,
+    );
+  }
+  const secpPayer = getConfig().SCRIPTS.SECP256K1_BLAKE160;
+  if (
+    !secpPayer ||
+    payerLock.codeHash !== secpPayer.CODE_HASH ||
+    payerLock.hashType !== secpPayer.HASH_TYPE ||
+    !/^0x[0-9a-f]{40}$/i.test(payerLock.args)
+  ) {
+    throw new CliError("state create requires a standard secp256k1-blake160 --payer-address");
+  }
   const records = listDeploymentRecords(defaultDeploymentRoot(input.cwd), {
     network: input.network,
     contract: input.contract,
@@ -87,8 +108,6 @@ export async function createProcessState(input: StateCreateInput): Promise<State
     args: lockArgs,
   };
 
-  const payerAddress = defaultPayerAddress(input.network);
-  const payerLock = parseAddress(payerAddress);
   const rpc = new CkbRpc(input.rpcUrl);
 
   const fee = 100000n;
@@ -106,7 +125,7 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   const inputs = await collectSecpCells(rpc, payerLock, need);
   const first = inputs[0];
   if (!first?.outPoint) {
-    throw new CliError("no funding inputs collected from ckb-cli default account");
+    throw new CliError(`no funding inputs collected from --payer-address ${payerAddress}`);
   }
 
   const firstInput: Input = {
@@ -168,6 +187,7 @@ export async function createProcessState(input: StateCreateInput): Promise<State
     codeTypeId: record.type_id,
     codeTypeIdArgs: record.type_id_args ?? null,
     outPoint: { txHash, index: 0 },
+    payer: payerAddress,
     createdAt: new Date().toISOString(),
   };
   appendStateTypeId(stored);
@@ -181,6 +201,7 @@ export async function createProcessState(input: StateCreateInput): Promise<State
     lock: processLock,
     data: dataHex,
     instanceSalt: saltHex,
+    payer: payerAddress,
     codeTypeId: record.type_id,
     codeTypeIdArgs: record.type_id_args ?? null,
   };

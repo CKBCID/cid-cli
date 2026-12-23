@@ -3,6 +3,7 @@ import type { GlobalOpts, NetworkName } from "../config.js";
 import { loadConfig } from "../config.js";
 import { CliError, printResult } from "../util.js";
 import { explicitOrDefaultNetwork, defaultRpcUrl } from "../network-flag.js";
+import { networkAddress } from "../network-address.js";
 import { createProcessState } from "../ckb/state-tx.js";
 import { ensureCkbCli } from "../ckb/ckb-cli.js";
 import { findStoredStateOptional, loadStateTypeIdStore } from "../ckb/state-store.js";
@@ -38,10 +39,12 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
     )
     .requiredOption("--contract <name>", "deployed contract name")
     .requiredOption("--tag <tag>", "deployment tag")
+    .requiredOption("--payer-address <address>", "required ckb-cli account that funds and signs state creation")
     .option("--instance-salt <hex>", "instance salt (generated if omitted)")
-    .action(async (opts: { contract: string; tag: string; instanceSalt?: string }) => {
+    .action(async (opts: { contract: string; tag: string; payerAddress: string; instanceSalt?: string }) => {
       const globals = getGlobals();
       const network = explicitOrDefaultNetwork(globals);
+      const payer = networkAddress(opts.payerAddress, "--payer-address", network);
       const { config } = loadConfig({ ...globals, network });
       const rpcUrl = config.rpcUrl || defaultRpcUrl(network);
       await ensureCkbCli(globals);
@@ -49,6 +52,7 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         contract: opts.contract,
         tag: opts.tag,
         instanceSalt: opts.instanceSalt,
+        payerAddress: payer,
         network,
         config,
         cwd: process.cwd(),
@@ -56,6 +60,7 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
       });
       const human = [
         `Submitted Process state transaction on ${network}`,
+        `  payer:        ${payer}`,
         `  tx:           ${result.txHash}`,
         `  out point:    ${result.outPoint.txHash}#${result.outPoint.index}`,
         `  type id:      ${result.typeId}`,

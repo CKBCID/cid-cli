@@ -1,19 +1,20 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { Command } from "commander";
 import { blockchain, utils, type Cell, type Script, type Transaction } from "@ckb-lumos/base";
 import { predefined } from "@ckb-lumos/config-manager";
 import { secp256k1Blake160 } from "@ckb-lumos/common-scripts";
 import { TransactionSkeleton, encodeToAddress } from "@ckb-lumos/helpers";
 import { key } from "@ckb-lumos/hd";
 import { bytesToHex } from "@ckb-cid/intention";
-import { setCkbCliAddressFn } from "../src/ckb/ckb-cli.js";
 import { createProcessState } from "../src/ckb/state-tx.js";
 import { stateTypeIdStorePath } from "../src/ckb/ckb-cli-home.js";
 import { typeIdScript } from "../src/ckb/type-id.js";
 import { DEFAULT_TESTNET_CID_LOCK } from "../src/config.js";
 import { setSpawnFn } from "../src/tools.js";
+import { buildProgram } from "../src/index.js";
 
 const h = (byte: string, count = 32) => "0x" + byte.repeat(count);
 const fixtureKey = h("29");
@@ -29,23 +30,60 @@ const guest = readFileSync(new URL("./fixtures/ssri_cinnabar_pipe.elf", import.m
 const endpoint = "http://127.0.0.1:18114";
 const originalFetch = globalThis.fetch;
 const originalCkbHome = process.env.CKB_CLI_HOME;
+const originalPath = process.env.PATH;
+const originalCwd = process.cwd();
+const originalCidConfig = process.env.CID_CONFIG;
 const temp: string[] = [];
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   setSpawnFn(undefined);
-  setCkbCliAddressFn(undefined);
+  process.chdir(originalCwd);
+  process.env.PATH = originalPath;
   if (originalCkbHome == null) delete process.env.CKB_CLI_HOME;
   else process.env.CKB_CLI_HOME = originalCkbHome;
+  if (originalCidConfig == null) delete process.env.CID_CONFIG;
+  else process.env.CID_CONFIG = originalCidConfig;
   for (const dir of temp.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+function exitOverrideAll(cmd: Command): void {
+  cmd.exitOverride();
+  for (const child of cmd.commands) {
+    exitOverrideAll(child);
+  }
+}
+
+function program(): Command {
+  const p = buildProgram();
+  exitOverrideAll(p);
+  p.configureOutput({
+    writeOut: () => undefined,
+    writeErr: () => undefined,
+  });
+  return p;
+}
+
+function captureStdout(): { restore: () => string } {
+  let stdout = "";
+  const orig = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    stdout += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stdout.write;
+  return {
+    restore: () => {
+      process.stdout.write = orig;
+      return stdout;
+    },
+  };
+}
 
 type Mode = "ok" | "wrong-hash" | "lost-reply" | "wrong-code" | "wrong-signature" | "unknown-code";
 function fixture(mode: Mode) {
   const cwd = mkdtempSync(join(tmpdir(), "cid-state-submit-"));
   temp.push(cwd);
   process.env.CKB_CLI_HOME = join(cwd, "home");
-  setCkbCliAddressFn(() => address);
   const directory = join(cwd, "deployment", "testnet");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "demo.json"), JSON.stringify([{
@@ -56,8 +94,11 @@ function fixture(mode: Mode) {
 
   const calls: string[] = [];
   let signerCalls = 0;
+  let signedFromAccount: string | undefined;
+  let collectedLock: unknown;
   let expectedHash: string;
   let expectedSignature: string;
+  let signedChangeLock: unknown;
   const cells: Cell[] = ["34", "56"].map((byte) => ({
     outPoint: { txHash: h(byte), index: "0x0" },
     cellOutput: { capacity: "0x37e11d600", lock }, // 150 CKB each; both are needed.
@@ -69,11 +110,15 @@ function fixture(mode: Mode) {
     expect(args).toContain("sign-inputs");
     expect(args).toContain("--add-signatures");
     expect(args[args.indexOf("--url") + 1]).toBe(endpoint);
+    signedFromAccount = args[args.indexOf("--from-account") + 1];
+    expect(signedFromAccount).toBe(address);
     const path = args[args.indexOf("--tx-file") + 1]!;
     const wrapped = JSON.parse(readFileSync(path, "utf8"));
     const tx = utils.deepCamelizeTransaction(wrapped.transaction) as Transaction;
     expectedHash = utils.ckbHash(blockchain.RawTransaction.pack(tx));
     expect(tx.inputs).toHaveLength(2);
+    signedChangeLock = tx.outputs[1]?.lock;
+    expect(tx.outputs[1]?.lock).toEqual(lock);
 
     // Use Lumos' independent standard secp signing implementation.
     let skeleton = TransactionSkeleton();
@@ -106,6 +151,8 @@ function fixture(mode: Mode) {
       } });
     }
     if (method === "get_cells") {
+      collectedLock = params[0]?.script;
+      expect(params[0]?.script).toEqual(scriptToRpc(lock));
       return Response.json({ result: { objects: cells.map((cell) => ({
         out_point: { tx_hash: cell.outPoint!.txHash, index: cell.outPoint!.index },
         output: { capacity: cell.cellOutput.capacity, lock: scriptToRpc(lock), type: null },
@@ -116,6 +163,7 @@ function fixture(mode: Mode) {
     expect(params[1]).toBe("passthrough");
     const signed = utils.deepCamelizeTransaction(params[0]) as Transaction;
     expect(signed.outputs[0]?.lock.codeHash).toBe(codeId);
+    expect(signed.outputs[1]?.lock).toEqual(lock);
     expect(utils.ckbHash(blockchain.RawTransaction.pack(signed))).toBe(expectedHash);
     expect(signed.witnesses[1]).toBe("0x");
     expect(blockchain.WitnessArgs.unpack(signed.witnesses[0]!).lock).toBe(expectedSignature);
@@ -124,12 +172,17 @@ function fixture(mode: Mode) {
   }) as typeof fetch;
 
   return {
+    cwd,
     run: () => createProcessState({
       contract: "demo", tag: "v1", network: "testnet", cwd, rpcUrl: endpoint, instanceSalt: h("ab", 16),
+      payerAddress: address,
       config: { network: "testnet", rpcUrl: endpoint, cidLock: DEFAULT_TESTNET_CID_LOCK },
     }),
     calls,
     signerCalls: () => signerCalls,
+    signedFromAccount: () => signedFromAccount,
+    collectedLock: () => collectedLock,
+    signedChangeLock: () => signedChangeLock,
     expectedHash: () => expectedHash,
     store: stateTypeIdStorePath(),
   };
@@ -140,9 +193,15 @@ describe("state creation with a custom Process lock", () => {
     const f = fixture("ok");
     const result = await f.run();
     expect(result.txHash).toBe(f.expectedHash());
+    expect(result.payer).toBe(address);
     expect(f.signerCalls()).toBe(1);
+    expect(f.signedFromAccount()).toBe(address);
+    expect(f.collectedLock()).toEqual(scriptToRpc(lock));
+    expect(f.signedChangeLock()).toEqual(lock);
     expect(f.calls).toEqual(["get_live_cell", "get_cells", "send_transaction"]);
-    expect(JSON.parse(readFileSync(f.store, "utf8")).entries[0].outPoint.txHash).toBe(result.txHash);
+    const stored = JSON.parse(readFileSync(f.store, "utf8")).entries[0];
+    expect(stored.outPoint.txHash).toBe(result.txHash);
+    expect(stored.payer).toBe(address);
   });
 
   it.each(["wrong-hash", "lost-reply"] as const)("does not persist or resend after %s", async (mode) => {
@@ -165,5 +224,79 @@ describe("state creation with a custom Process lock", () => {
     await expect(f.run()).rejects.toThrow(/signature does not match/);
     expect(f.calls).toEqual(["get_live_cell", "get_cells"]);
     expect(existsSync(f.store)).toBe(false);
+  });
+
+  it("rejects a non-secp payer before collecting cells or signing", async () => {
+    const f = fixture("ok");
+    await expect(createProcessState({
+      contract: "demo", tag: "v1", network: "testnet", cwd: f.cwd, rpcUrl: endpoint, instanceSalt: h("ab", 16),
+      payerAddress: encodeToAddress(
+        { codeHash: h("11"), hashType: "type", args: "0x" },
+        { config },
+      ),
+      config: { network: "testnet", rpcUrl: endpoint, cidLock: DEFAULT_TESTNET_CID_LOCK },
+    })).rejects.toThrow(/standard secp256k1-blake160 --payer-address/);
+    expect(f.calls).toEqual([]);
+    expect(f.signerCalls()).toBe(0);
+  });
+});
+
+describe("cid process state create reports the selected payer", () => {
+  function setupCli(mode: Mode) {
+    const f = fixture(mode);
+    const bin = join(f.cwd, "bin");
+    mkdirSync(bin, { recursive: true });
+    const cli = join(bin, "ckb-cli");
+    writeFileSync(cli, "#!/bin/sh\nexit 0\n");
+    chmodSync(cli, 0o755);
+    process.env.PATH = `${bin}:${originalPath ?? ""}`;
+    process.chdir(f.cwd);
+    const configPath = join(f.cwd, "cid.yaml");
+    writeFileSync(configPath, `network: testnet\nrpcUrl: ${endpoint}\n`);
+    process.env.CID_CONFIG = configPath;
+    return f;
+  }
+
+  it("uses --payer-address for funding, change, signing, and human output", async () => {
+    const f = setupCli("ok");
+    const cap = captureStdout();
+    let stdout: string;
+    try {
+      await program().parseAsync([
+        "node", "cid", "process", "state", "create",
+        "--contract", "demo", "--tag", "v1",
+        "--payer-address", address,
+        "--instance-salt", h("ab", 16),
+      ]);
+    } finally {
+      stdout = cap.restore();
+    }
+    expect(stdout).toContain(`payer:        ${address}`);
+    expect(f.signedFromAccount()).toBe(address);
+    expect(f.collectedLock()).toEqual(scriptToRpc(lock));
+    expect(f.signedChangeLock()).toEqual(lock);
+    expect(JSON.parse(readFileSync(f.store, "utf8")).entries[0].payer).toBe(address);
+  });
+
+  it("reports the selected payer in --json output", async () => {
+    const f = setupCli("ok");
+    const cap = captureStdout();
+    let stdout: string;
+    try {
+      await program().parseAsync([
+        "node", "cid", "--json", "process", "state", "create",
+        "--contract", "demo", "--tag", "v1",
+        "--payer-address", address,
+        "--instance-salt", h("ab", 16),
+      ]);
+    } finally {
+      stdout = cap.restore();
+    }
+    expect(JSON.parse(stdout)).toMatchObject({
+      ok: true,
+      command: "state create",
+      payer: address,
+    });
+    expect(f.signedFromAccount()).toBe(address);
   });
 });

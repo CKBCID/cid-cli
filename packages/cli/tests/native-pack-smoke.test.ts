@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveCinnabarBin, setCinnabarChmodSyncForTests } from "../src/ckb/native-cinnabar.js";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
 import { SUPPORTED_NATIVE_PLATFORMS } from "../src/ckb/native-platforms.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -14,6 +17,8 @@ const repoFixtures = join(cliRoot, "..", "ssri-ckb-vm", "fixtures");
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  setCinnabarChmodSyncForTests(undefined);
+  vi.restoreAllMocks();
   while (tempDirs.length) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -157,5 +162,60 @@ console.log(JSON.stringify({ ok: true, platform: key, lib, cinnabar: cinnabarBin
     expect(help.status, help.stderr || help.stdout).toBe(0);
     expect(help.stdout).toMatch(/deploy/);
     expect(help.stdout).toMatch(/--json/);
+  });
+
+  it("restores +x on a packed 0644 ckb-cinnabar and runs --help", () => {
+    const layout = packCleanCliLayout();
+    const key = `${process.platform}-${process.arch}`;
+    const packed = join(layout, "native", key, "ckb-cinnabar");
+    chmodSync(packed, 0o644);
+    expect(statSync(packed).mode & 0o111).toBe(0);
+    const script = join(layout, "resolve-0644.mjs");
+    writeFileSync(
+      script,
+      `import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { statSync } from "node:fs";
+const layout = ${JSON.stringify(layout)};
+const cinnabar = await import(pathToFileURL(join(layout, "dist/ckb/native-cinnabar.js")).href);
+const bin = cinnabar.resolveCinnabarBin();
+if ((statSync(bin).mode & 0o111) === 0) {
+  throw new Error("resolved cinnabar is still not executable: " + bin);
+}
+console.log(bin);
+`,
+      "utf8",
+    );
+    const resolved = spawnSync(process.execPath, [script], {
+      cwd: layout,
+      encoding: "utf8",
+      env: { ...process.env, NODE_PATH: join(layout, "node_modules") },
+    });
+    expect(resolved.status, resolved.stderr || resolved.stdout).toBe(0);
+    const bin = (resolved.stdout || "").trim().split("\n").at(-1) || "";
+    const help = spawnSync(bin, ["--help"], { encoding: "utf8" });
+    expect(help.status, help.stderr || help.stdout).toBe(0);
+    expect(help.stdout).toMatch(/deploy/);
+  });
+
+  it("falls back to a user cache copy when chmod of a 0644 binary fails with EPERM", () => {
+    const layout = packCleanCliLayout();
+    const key = `${process.platform}-${process.arch}`;
+    const packed = join(layout, "native", key, "ckb-cinnabar");
+    chmodSync(packed, 0o644);
+    setCinnabarChmodSyncForTests((path, mode) => {
+      if (String(path) === packed) {
+        const err = new Error("EPERM") as NodeJS.ErrnoException;
+        err.code = "EPERM";
+        throw err;
+      }
+      fs.chmodSync(path, mode);
+    });
+    const resolved = resolveCinnabarBin({ ...process.env, CID_CINNABAR_BIN: packed });
+    const sha = createHash("sha256").update(readFileSync(packed)).digest("hex");
+    expect(resolved).toBe(join(homedir(), ".cid", "cache", "cinnabar", sha, "ckb-cinnabar"));
+    expect(statSync(resolved).mode & 0o111).not.toBe(0);
+    const help = spawnSync(resolved, ["--help"], { encoding: "utf8" });
+    expect(help.status, help.stderr || help.stdout).toBe(0);
   });
 });

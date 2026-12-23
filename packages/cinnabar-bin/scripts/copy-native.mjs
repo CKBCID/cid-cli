@@ -10,9 +10,8 @@ import { writeNativeReadme } from "../../cli/scripts/write-native-readme.mjs";
  * Host build (default):
  *   node ./scripts/build.mjs
  *
- * Cross-build example (Linux → Darwin ARM64 via cargo-zigbuild):
- *   CINNABAR_NATIVE_TARGET=aarch64-apple-darwin CINNABAR_NATIVE_PLATFORM=darwin-arm64 \
- *     node ./scripts/copy-native.mjs
+ * Darwin ARM64 is produced on a macOS ARM64 host (`pnpm --filter @ckb-cid/cinnabar-bin run build`).
+ * Linux cannot link the Apple frameworks required by the pinned crate.
  *
  * When CINNABAR_NATIVE_TARGET is set, only that target's output directory is
  * searched — never fall back to a host binary.

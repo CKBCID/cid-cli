@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_TESTNET_CID_LOCK } from "../src/config.js";
 import { setInteractiveOverride } from "../src/io.js";
 import {
@@ -19,7 +21,7 @@ import { appendStateTypeId } from "../src/ckb/state-store.js";
 import { startSequencerForeground } from "../src/sequencer/daemon.js";
 import { runProcessInit } from "../src/scaffold/process-init.js";
 import { invokeCinnabar, resolveCinnabarBin, setCinnabarFn } from "../src/ckb/cinnabar.js";
-import { resolveEmbeddedCinnabarBin } from "../src/ckb/native-cinnabar.js";
+import { resolveEmbeddedCinnabarBin, setCinnabarChmodSyncForTests } from "../src/ckb/native-cinnabar.js";
 import { buildProgram } from "../src/index.js";
 import { Command } from "commander";
 
@@ -75,6 +77,8 @@ afterEach(() => {
   setSpawnFn(undefined);
   setForegroundFn(undefined);
   setCinnabarFn(undefined);
+  setCinnabarChmodSyncForTests(undefined);
+  vi.restoreAllMocks();
   if (origCliHome === undefined) {
     delete process.env.CKB_CLI_HOME;
   } else {
@@ -466,6 +470,32 @@ describe("embedded cinnabar", () => {
     expect(resolveCinnabarBin()).toBe(bin);
     expect(statSync(bin).mode & 0o111).not.toBe(0);
   });
+
+  it.each(["EPERM", "EACCES", "EROFS"] as const)(
+    "stages a writable cache copy when chmod fails with %s",
+    (code) => {
+      const dir = tempDir();
+      const bin = join(dir, "ckb-cinnabar");
+      const body = "#!/bin/sh\necho cached-cinnabar\n";
+      writeFileSync(bin, body, "utf8");
+      chmodSync(bin, 0o644);
+      process.env.CID_CINNABAR_BIN = bin;
+      setCinnabarChmodSyncForTests((path, mode) => {
+        if (String(path) === bin) {
+          const err = new Error(code) as NodeJS.ErrnoException;
+          err.code = code;
+          throw err;
+        }
+        fs.chmodSync(path, mode);
+      });
+      const resolved = resolveCinnabarBin();
+      const sha = createHash("sha256").update(body).digest("hex");
+      expect(resolved).toBe(join(homedir(), ".cid", "cache", "cinnabar", sha, "ckb-cinnabar"));
+      expect(statSync(resolved).mode & 0o111).not.toBe(0);
+      expect(readFileSync(resolved, "utf8")).toBe(body);
+      expect(resolveCinnabarBin()).toBe(resolved);
+    },
+  );
 
   it("does not spawn cargo install when the override binary is missing", async () => {
     const dir = tempDir();

@@ -7,6 +7,8 @@ published CLI layout.
 ## SSRI CKB-VM
 
 Library: `libssri_ckb_vm.dylib`
+Format: `macho`
+SHA-256: `fa1cd21d8d959445692616096d5b2eab6f1ac0022ebc140e3474f99bc766bec0`
 
 ## Embedded ckb-cinnabar
 

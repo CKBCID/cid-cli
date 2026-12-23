@@ -25,7 +25,10 @@ The embedded Cinnabar revision is pinned in `packages/cinnabar-bin/PIN.json`.
 ## Producing artifacts
 
 Host build (copies only the current platform and leaves the other committed
-platform directory unchanged):
+platform directory unchanged). `@ckb-cid/cinnabar-bin` reuses a staged host
+`ckb-cinnabar` when it is already present; pass `--force`, set
+`CID_REBUILD_CINNABAR=1`, or run `pnpm --filter @ckb-cid/cli run build:cinnabar`
+to rebuild:
 
 ```bash
 pnpm --filter @ckb-cid/ssri-ckb-vm run build
@@ -62,11 +65,12 @@ crate cannot link Apple frameworks (`Security`, `SystemConfiguration`,
 `prepack` copy only the Linux Cinnabar binary and keep the committed Darwin
 binary in place.
 
-On macOS ARM64, from the repository root:
+`@ckb-cid/cinnabar-bin` has no Linux `build:darwin-arm64` / `build:supported`
+script for Cinnabar. On macOS ARM64, from the repository root:
 
 ```bash
 rustup toolchain install 1.100.1
-pnpm --filter @ckb-cid/cinnabar-bin run build
+pnpm --filter @ckb-cid/cinnabar-bin run build:force
 ```
 
 That host build copies a Mach-O ARM64 `ckb-cinnabar` into

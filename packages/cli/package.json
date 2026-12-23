@@ -23,6 +23,7 @@
     "README.md"
   ],
   "scripts": {
+    "build:cinnabar": "pnpm --dir ../cinnabar-bin run build:force",
     "build:native": "pnpm --dir ../ssri-ckb-vm run build && pnpm --dir ../cinnabar-bin run build",
     "build": "pnpm run build:native && tsc -p tsconfig.json",
     "test": "pnpm run build:native && vitest run",

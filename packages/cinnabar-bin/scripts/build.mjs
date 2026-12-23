@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeNativeReadme } from "../../cli/scripts/write-native-readme.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pin = JSON.parse(readFileSync(join(root, "PIN.json"), "utf8"));
@@ -14,7 +15,14 @@ function argValue(flag) {
 }
 
 const target = argValue("--target");
-const platform = argValue("--platform");
+const platform = argValue("--platform") || `${process.platform}-${process.arch}`;
+const force =
+  process.argv.includes("--force") || process.env.CID_REBUILD_CINNABAR === "1";
+
+function stagedBinPath() {
+  const name = platform.startsWith("win32") ? "ckb-cinnabar.exe" : "ckb-cinnabar";
+  return join(root, "..", "cli", "native", platform, name);
+}
 
 function run(command, args, opts = {}) {
   const result = spawnSync(command, args, {
@@ -36,6 +44,17 @@ function ensureSource() {
   run("git", ["fetch", "--depth", "1", "origin", pin.rev], { cwd: cacheDir });
   run("git", ["checkout", "--force", pin.rev], { cwd: cacheDir });
   writeFileSync(join(cacheDir, "rust-toolchain.toml"), readFileSync(join(root, "rust-toolchain.toml")));
+}
+
+const staged = stagedBinPath();
+if (!force && existsSync(staged)) {
+  writeNativeReadme(join(root, "..", "cli", "native", platform), platform, {
+    cinnabarRev: pin.rev,
+  });
+  console.log(
+    `cinnabar-bin: using staged ${platform} binary; pass --force or set CID_REBUILD_CINNABAR=1 to rebuild`,
+  );
+  process.exit(0);
 }
 
 ensureSource();

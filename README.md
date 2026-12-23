@@ -1,177 +1,223 @@
 # CID CLI
 
-`cid` is the command-line tool for [Common Intention Dispatch (CID)](https://github.com/CKBCID/ckb-common-intention-dispatcher) on CKB. Use it to build a **Process**, submit an **Intention**, or run a **sequencer**.
+Use `cid` to build and deploy a **Process** for [Common Intention Dispatch (CID)](https://github.com/CKBCID/ckb-common-intention-dispatcher) on CKB. A Process defines which user requests to accept, how to update its state and what CKB must verify. Users send those requests as **Intentions** from your frontend.
+
+[1. Build and deploy a Process](#1-build-and-deploy-a-process) · [2. Run the sequencer](#2-run-the-sequencer-and-register-your-process) · [3. Connect your frontend](#3-connect-your-frontend-with-the-typescript-sdk)
 
 <picture>
-  <source media="(max-width: 680px)" srcset="docs/capabilities-mobile.svg">
-  <img src="docs/capabilities.svg" alt="Use cid to create and deploy a Process, create its state cell, run a sequencer, encode an Intention, send it on testnet, track its status, and check your setup.">
+  <source media="(max-width: 680px)" srcset="docs/process-flow-mobile.svg">
+  <img src="docs/process-flow.svg" alt="Build and deploy a Process with your AI agent. Create its state cell, then use the same state ID for sequencer registration and the frontend SDK’s processTypeHash.">
 </picture>
 
-[Try it offline](#encode-an-intention-offline) · [Build a Process](#build-a-process) · [Run a sequencer](#run-a-sequencer) · [Send on testnet](#send-and-track-an-intention) · [Command reference](packages/cli/README.md)
+## 1. Build and deploy a Process
 
-A **Process** defines how to handle requests and update its state on CKB. A user submits a request by locking CKB in an **Intention** cell with a payload for that Process. A **sequencer** runs the Process to assemble and submit transactions for CKB to validate. It needs no user signing keys.
+### Create the project
 
-## Install
-
-With Node.js 18 or later, install the [npm package](https://www.npmjs.com/package/@ckb-cid/cli) and check the available commands.
+Start in **terminal A** with Node.js 22.19, npm, Git, Rust via [rustup](https://rustup.rs/), Make and a RISC-V capable Clang (tested with Clang 16). The commands below use CKB Testnet. You can develop and build locally without a wallet.
 
 ```bash
-npm install -g @ckb-cid/cli
-cid --version
-cid --help
+npm install -g @ckb-cid/cli@0.1.7
+cid process new my-process
+cd my-process
 ```
 
-For any subcommand in the diagram, add `--help` to see its arguments. Try `cid process state create --help`.
+`my-process/` is a Rust workspace with sample logic, tests and an `AGENTS.md` guide. Open this directory in your preferred AI coding agent. If it reads `CLAUDE.md`, run `cp AGENTS.md CLAUDE.md` in the new workspace.
 
-## Encode an Intention offline
+| Where to work | What to define |
+| --- | --- |
+| `crates/my-process-policy/src/lib.rs` | Shared rules for valid requests and tests for the boundaries. |
+| `contracts/my_process/src/ssri.rs` | `Process.init_state` sets the initial data. `Process.handle` selects Intentions and `Process.assemble` builds the transaction. |
+| `contracts/my_process/src/verify.rs` | Checks CKB must enforce on the transaction’s inputs, outputs and state changes. |
 
-This example uses a fictional Process and user lock. You can run it from any directory without a node, wallet, private key, or testnet CKB.
+### Develop the rules with your AI agent
 
-```bash
-DEMO=$(mktemp -d)
-cat > "$DEMO/config.yaml" <<'YAML'
-network: testnet
-processTypeHash: "0x0000000000000000000000000000000000000000000000000000000000000042"
-YAML
+Replace the bracketed lines with your requirements. Give the agent one valid request and one that must fail, so you can check the result before deploying.
 
-cat > "$DEMO/user-lock.json" <<'JSON'
-{
-  "code_hash": "0x1111111111111111111111111111111111111111111111111111111111111111",
-  "hash_type": "type",
-  "args": "0xaabb"
-}
-JSON
+```text
+Read AGENTS.md. Explain which starter behavior to keep and which to replace.
 
-cid --config "$DEMO/config.yaml" --json intention encode \
-  --user-lock "$DEMO/user-lock.json" \
-  --payload-hex 0xabcd
+User action and payload fields: [fields, types, units and encoding]
+Initial state: [what to store before the first request]
+Valid request: [input, expected outputs and next state]
+Invalid request: [input, reason and expected handling]
+
+Write tests first. Implement the shared policy, state initialization,
+request selection, transaction assembly and on-chain verification.
+Show how verification rejects an invalid transaction even if it bypasses the UI.
+
+Provide a TypeScript encodeRequest(input) function returning Uint8Array.
+Use the same test input in Rust and TypeScript and compare the encoded bytes.
+Run the tests and build. Show the diff and results. Leave wallet access,
+signing and deployment to me.
 ```
 
-Look for `"ok": true` and `"output": "lock-args"`. The first 32 bytes of `lockArgs` are the Process state ID ending in `0042`. The remaining bytes encode the version, the user's refund lock, and the payload. Add `--output unsigned-tx` to get a transaction skeleton for a wallet to fund and sign.
-
-For a real request, use the payload format your Process expects. The CLI copies your bytes unchanged. `--plugin` only sets a label. For example, a Spore blindbox app can use [`@ckb-cid/payload-blindbox`](packages/payload-blindbox/README.md) to prepare the bytes.
-
-## Choose a Process on testnet
-
-If a Process operator has given you a **state ID** and a valid payload, you can [send an Intention](#send-and-track-an-intention) directly. To run your own Process, [build it](#build-a-process) and create its first state cell.
-
-The state ID connects the user, contract, and sequencer. Each instance has its own state cell, even when several instances share the same code.
-
-| Value | What it identifies | Where to use it |
-| --- | --- | --- |
-| State cell `TYPE_ID` script hash | A particular Process instance | `processTypeHash`, `--process-type-hash`, and `sequencer register --state-type-id` |
-| Code cell `TYPE_ID` script hash | The deployed Process executable | Deployment records and code migrations |
-| `cidLock.codeHash` | The CID lock that guards Intention cells | CLI configuration for the chosen network |
-
-Use [examples/config.yaml](examples/config.yaml) as a starting point. The CLI looks for `--config <path>`, then `CID_CONFIG`, then `~/.cid/config.yaml`. With no file it defaults to testnet. If you set `cidLockDep`, check that it points to the live CID code cell after any migration.
+Review the diff and check that the Process decodes exactly the bytes produced by `encodeRequest`. Save the encoder for your frontend. Run the following from the project root.
 
 ```bash
-cid doctor --json
-```
-
-Inspect the individual checks for the RPC and config. An unreachable RPC can still produce exit code 0. You can run `doctor` without a sequencer. See [network selection](packages/cli/README.md#global-options) for how each command uses `--network`.
-
-## Build a Process
-
-Install Rust with `rustup`. You also need Make and a version of Clang that can target RISC-V (tested with Clang 16). The build prepares the `riscv64imac-unknown-none-elf` target if needed.
-
-```bash
-cid process new demo-process
-cd demo-process
-cargo test -p demo-process-policy
+cargo test -p my-process-policy
 cid process build
 ```
 
-Edit the rules in `crates/demo-process-policy/` and the contract in `contracts/demo_process/`. The generated `AGENTS.md` describes the SSRI methods. The compiled contract is `build/release/demo_process`.
+The tests exercise your rules. The build produces **`build/release/my_process`**, the RISC-V executable you will deploy.
 
-> **Build note for CLI 0.1.7**
->
-> If Rust reports `E0382` for a moved `inputs` value in `contracts/demo_process/src/ssri.rs`, change the first `.inputs(inputs.pack())` inside `let sized` to `.inputs(inputs.clone().pack())`. Leave the final packing call unchanged and rerun `cid process build`.
+> **CLI 0.1.7** — If Rust reports `E0382` for moved `inputs` in `contracts/my_process/src/ssri.rs`, change only the first `.inputs(inputs.pack())` inside `let sized` to `.inputs(inputs.clone().pack())` and rebuild.
 
-`process new` requires a new or empty directory. In an existing project, use [`cid process init`](packages/cli/README.md#process-init) to add missing files. Running it without a TTY or with `--json` accepts all proposed changes.
+### Deploy the code and create an instance
 
-## Deploy and create a state cell
-
-**Both deployment and state creation broadcast transactions.** Install [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar) and [`ckb-cli`](https://github.com/nervosnetwork/ckb-cli/releases), and fund a testnet payer account in `ckb-cli`. State creation also uses the [embedded CKB-VM](packages/cli/native/SUPPORTED.md), shipped for Linux x64 and macOS arm64.
-
-From the Process directory, deploy the code with its default Type ID and inspect the local deployment record.
+Use Linux x64 or macOS arm64 for [state creation](packages/cli/native/SUPPORTED.md). Install [ckb-cli v2](https://github.com/nervosnetwork/ckb-cli/releases) on your PATH and prepare the deployment tools and CLI configuration.
 
 ```bash
-cid --network testnet process deploy --contract demo_process --tag v0.1.0
-cid process list --network-filter testnet
+cargo install --git https://github.com/ashuralyk/ckb-cinnabar --locked
+ckb-cli account list
+printf 'network: testnet\nrpcUrl: https://testnet.ckb.dev/rpc\n' > cid.yaml
+export CID_CONFIG="$PWD/cid.yaml"
 ```
 
-`list` reads local records, including spent cells. Wait until the deployment is confirmed on-chain. Keep the matching local build in place so the CLI can run `Process.init_state` to generate the initial state.
+The CLI selects the first account with a key. Use a dedicated standard secp256k1 account (`ckb-cli account new` if needed). Fund its `ckt1…` address with [testnet CKB](https://faucet.nervos.org/). Budget roughly one CKB per byte of the executable, plus cell overhead, state capacity, change and fees.
+
+**Both commands below sign and broadcast testnet transactions.** First deploy the compiled code under a version tag.
 
 ```bash
-cid --network testnet process state create --contract demo_process --tag v0.1.0
+cid --network testnet process deploy --contract my_process --tag v0.1.0
 ```
 
-Copy the **`type id`** value (`typeId` in JSON) from the result. The separate `type id args` field contains the script arguments. Once the state transaction confirms, run the following command and paste the hash at the prompt.
+Check `deployment/testnet/my_process.json` and wait for the deployment transaction to [confirm](https://pudge.explorer.nervos.org/). Keep the binary in place. Reuse the tag to create a state cell initialized by `Process.init_state`.
+
+```bash
+cid --network testnet process state create --contract my_process --tag v0.1.0
+```
+
+Copy the full **`type id`** (`typeId` in JSON). This is the state cell’s TYPE_ID script hash. Choose the field labeled `type id` and leave `type id args` alone. Each instance gets its own ID, even when several instances share the same deployed code.
+
+After the state transaction confirms, paste the ID at the prompt and verify the returned state. Keep terminal A open.
 
 ```bash
 printf 'Process state ID > ' && read -r STATE_TYPE_ID &&
-cid process state show "$STATE_TYPE_ID"
+cid --network testnet process state show "$STATE_TYPE_ID"
 ```
 
-The CLI stores identities in `~/.ckb-cli/cid/state-type-ids.json`. Set `CKB_CLI_HOME` to change the base directory. If submission is uncertain, check the transaction hash on testnet before retrying. For later code upgrades, [`cid process migrate`](packages/cli/README.md#process-migrate) keeps the code Type ID by default.
+## 2. Run the sequencer and register your Process
 
-## Run a sequencer
+The sequencer finds Intentions for registered instances, runs the Process and submits the assembled transactions for CKB to verify. It needs no signing keys.
 
-Save the [backend configuration template](https://github.com/CKBCID/ckb-cid-backend-server/blob/main/examples/cid.network.toml.example) as `cid.toml` and fill in the testnet values. Use the CID lock **code cell's** Type ID arguments for `[cid_lock].type_id_args`. Its derived hash must match `cidLock.codeHash` in the CLI configuration.
+### Start the service
 
-In a separate terminal with no signing keys in its environment, install the [keyless backend](https://github.com/CKBCID/ckb-cid-backend-server). Start it in the foreground from the directory containing `cid.toml`.
+Open **terminal B** in `my-process/`. The CLI reads `cid.yaml`. The daemon reads `cid.toml`. The fixed values below identify the testnet and its shared CID lock. Keep your Process state ID for registration.
 
 ```bash
 cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --bin cid-backend-daemon
-cid --network testnet sequencer start --daemon-config ./cid.toml
+cat > cid.toml <<'TOML'
+[network]
+name = "ckb-testnet"
+genesis_hash = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606"
+validate_genesis = true
+
+[rpc]
+url = "https://testnet.ckb.dev/rpc"
+
+[cid_lock]
+type_id_args = "0xdfe0a1416c7373e8aaae5257445e940b6ff08e9cbc62ebca8541d28997370f25"
+type_id = "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326"
+TOML
+cid --config ./cid.yaml --network testnet sequencer start --daemon-config ./cid.toml
 ```
 
-Back in the shell where you set `STATE_TYPE_ID`, check the daemon and register the locally stored Process.
+Wait for `genesis.verified` and `registry.api.listen`. Leave this terminal running.
+
+### Register the instance
+
+Return to **terminal A**. Registration uses the local record from `state create`, so keep the same `CKB_CLI_HOME`. Check that both health and API return 200, then register the ID you saved.
 
 ```bash
 cid sequencer status
 cid sequencer register --state-type-id "$STATE_TYPE_ID"
+curl -fsS "http://127.0.0.1:9101/v1/processes/$STATE_TYPE_ID"
 ```
 
-The registry defaults to `http://127.0.0.1:9101`. To use another registry, pass `--sequencer-url` to `register` or `unregister`. When finished, run `cid sequencer unregister --state-type-id "$STATE_TYPE_ID"` and `cid sequencer stop`. The stop command targets only the daemon started by this CLI.
+The registry should return your instance. Keep the registry on localhost. Your frontend sends Intentions through the user’s wallet and does not need access to this API.
 
-## Send and track an Intention
+## 3. Connect your frontend with the TypeScript SDK
 
-**`intention send` signs and broadcasts a testnet-only transaction.** It creates a pure CKB Intention cell with empty data. The defaults are 600 CKB of capacity and a fee of 100,000 shannons. Allow enough CKB for change and use an RPC with indexer support (`get_cells`).
-
-1. Set `STATE_TYPE_ID` to the real Process state script hash and `PAYLOAD_HEX` to a valid, `0x`-prefixed payload for that Process. Discard the fictional inputs from the offline example.
-2. Supply a funded testnet account's 32-byte hex key through `CID_INTENTION_PRIVKEY` only for the sending process. Keep it out of command arguments, files, shell history, and the sequencer environment. The signer supplies the default refund lock.
-3. Capture the transaction hash and query its first output.
+In your existing frontend, install the [CID SDK](packages/intention-ccc/README.md). Target ES2022 and connect a [CCC wallet](https://docs.ckbccc.com/en/docs/guides/connect-wallets) on CKB Testnet.
 
 ```bash
-TX_HASH=$(cid --network testnet intention send \
-  --process-type-hash "$STATE_TYPE_ID" \
-  --payload-hex "$PAYLOAD_HEX") &&
-cid --network testnet --json intention status "${TX_HASH}#0"
+npm install @ckb-cid/intention-ccc@0.1.0
 ```
 
-Repeat the **status command alone** to refresh the result. `pending` means the transaction is awaiting confirmation. `live` means the cell is still unspent. `spent_unknown` means you need the spending transaction to distinguish settlement from a refund or timeout. The [status reference](packages/cli/README.md#intention-status) also covers output selection and other results.
+Use your app’s existing wallet connection. In React with `@ckb-ccc/connector-react`, call `ccc.useSigner()` inside a component under `ccc.Provider`. If there is no signer yet, use `open` from `ccc.useCcc()` to show the wallet selector.
 
-## Develop from source
-
-From the root of this repository, use pnpm 9.15.0 and the [Rust toolchain for the VM](packages/ssri-ckb-vm/rust-toolchain.toml).
-
-```bash
-pnpm install --frozen-lockfile
-pnpm build
-pnpm cid --help
-pnpm test
-```
-
-The build compiles the native VM for the current host. To run commands with paths relative to the repository root, use `node packages/cli/bin/cid.js` after building.
-
-| Package | Responsibility |
+| Input | Where it comes from |
 | --- | --- |
-| [`@ckb-cid/cli`](packages/cli/README.md) | The `cid` binary and full command reference |
-| [`@ckb-cid/ssri-ckb-vm`](packages/ssri-ckb-vm/) | Native host for `Process.init_state` |
-| [`@ckb-cid/intention`](packages/intention/README.md) | Molecule encoding for `CidArgs` and `CidEntry` |
-| [`@ckb-cid/intention-ccc`](packages/intention-ccc/README.md) | Browser and Node.js SDK for building and sending Intentions |
-| [`@ckb-cid/payload-blindbox`](packages/payload-blindbox/README.md) | Spore blindbox payload encoder |
+| `signer` | The connected wallet’s CCC signer. The wallet handles signing. |
+| `processTypeHash` | The **same state ID** you passed to `sequencer register --state-type-id`. |
+| `payload` | `encodeRequest(formValues)` from step 1. The SDK passes these bytes to your Process unchanged. |
+| `capacity` | The amount to lock in shannons as a `bigint`. One CKB equals 100,000,000 shannons. |
 
-See [PUBLISHING.md](PUBLISHING.md) for release instructions.
+### Resolve the CID lock and submit an Intention
+
+Add the following helper to `src/cid.ts`. Set `processTypeHash` to your instance’s public ID. The helper uses the CID lock arguments from `cid.toml` to find the current code cell, so you can use it across CID code migrations that preserve the Type ID.
+
+```ts
+import {
+  ccc, DEFAULT_TESTNET_CID_LOCK, estimateIntentionCost, sendIntention,
+  type CidConfig,
+} from "@ckb-cid/intention-ccc"
+
+const processTypeHash = "PASTE_YOUR_PROCESS_STATE_ID"
+const genesis = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606"
+const lockArgs = "0xdfe0a1416c7373e8aaae5257445e940b6ff08e9cbc62ebca8541d28997370f25"
+
+async function testnetConfig(client: ccc.Client): Promise<CidConfig> {
+  if ((await client.getHeaderByNumberNoCache(0))?.hash !== genesis) {
+    throw Error("Switch your wallet to CKB Testnet")
+  }
+  const type = await ccc.Script.fromKnownScript(client, ccc.KnownScript.TypeId, lockArgs)
+  const code = await client.findSingletonCellByType(type, false)
+  const live = code && await client.getCellLive(code.outPoint, false, true)
+  if (live?.cellOutput.type?.hash() !== DEFAULT_TESTNET_CID_LOCK.codeHash) {
+    throw Error("Check the CID lock deployment and your RPC indexer")
+  }
+  const { txHash, index } = live.outPoint
+  return {
+    cidLock: DEFAULT_TESTNET_CID_LOCK,
+    cidLockDep: { outPoint: { txHash, index: Number(index) }, depType: "code" },
+  }
+}
+
+export async function submitRequest(
+  signer: ccc.Signer, payload: Uint8Array, capacity: bigint,
+) {
+  const config = await testnetConfig(signer.client)
+  const args = [signer, config, processTypeHash, payload, capacity] as const
+  const from = await signer.getRecommendedAddress()
+  const total = await estimateIntentionCost(...args)
+  const review = [
+    "CKB Testnet", from, processTypeHash,
+    `Lock ${ccc.fixedPointToString(capacity)} CKB`,
+    `Estimated total ${ccc.fixedPointToString(total)} CKB`,
+  ].join("\n")
+  if (!window.confirm(review)) return
+  if (from !== await signer.getRecommendedAddress()) throw Error("Account changed")
+  return sendIntention(...args)
+}
+```
+
+### Wire up your form
+
+Import `submitRequest` from `./cid` and your `encodeRequest` function. Validate the form against your Process rules, show the request to the user and disable repeat submissions while the wallet is open. In the submit handler for a pure CKB request, pass the validated capacity in shannons.
+
+```ts
+const payload = encodeRequest(formValues)
+const result = await submitRequest(signer, payload, capacity)
+if (result) {
+  const { txHash, intentionOutPoint } = result
+  const requestId = `${txHash}#${intentionOutPoint.index}`
+  console.log("Intention submitted", requestId)
+}
+```
+
+The estimate includes fees. Approval opens the wallet to sign and broadcast. Save the transaction hash and output index to track the submitted Intention. Use [`getIntention`](packages/intention-ccc/README.md#query-functions) to check it without sending again. A live cell is still waiting for processing. Verify the spending transaction’s outputs against your Process rules before showing success.
+
+---
+
+For diagnostics, offline encoding, CLI submission and upgrades, see the [command reference](packages/cli/README.md) or run `cid --help`.

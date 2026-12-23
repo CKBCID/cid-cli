@@ -60,6 +60,8 @@ cid process build
 
 The tests exercise your rules. The build produces **`build/release/my_process`**, the RISC-V executable you will deploy.
 
+Projects generated from the [Process template in this checkout](packages/cli/templates/process/README.md#build-and-test) also include a root Makefile. In those projects, `make prepare` installs the Rust target and `make check` runs both steps above.
+
 > **CLI 0.1.7** — If Rust reports `E0382` for moved `inputs` in `contracts/my_process/src/ssri.rs`, change only the first `.inputs(inputs.pack())` inside `let sized` to `.inputs(inputs.clone().pack())` and rebuild.
 
 ### Deploy the code and create an instance

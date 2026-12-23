@@ -41,7 +41,7 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
         `  policy:    crates/${result.policyPackage}`,
         `  files:     ${result.filesWritten.length} (see AGENTS.md)`,
         "",
-        "Next: read AGENTS.md, then `cid process build` (or `make -C contracts/<crate> prepare && make -C contracts/<crate> build`).",
+        "Read AGENTS.md in the project root. Run `make prepare && make check` to test and build, or `cid process build` to build the contracts.",
         "Intention payload stays opaque hex (--payload-hex); this scaffold has no payload encoder.",
       ].join("\n");
       printResult(globals, human, {

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -19,7 +19,8 @@ const origCliHome = process.env.CKB_CLI_HOME;
 const origPath = process.env.PATH;
 
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "cid-lifecycle-"));
+  // The build mocks compare paths against process.cwd(), which resolves macOS /var symlinks.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cid-lifecycle-")));
   tempDirs.push(dir);
   return dir;
 }
@@ -102,6 +103,7 @@ describe("cid process init", () => {
     expect(agents).toContain("Process.handle");
     expect(agents).not.toContain("Process.filter");
     expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("cid process build");
+    expect(readFileSync(join(dir, "Makefile"), "utf8")).toContain("cargo test");
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toMatch(/target/);
   });
 
@@ -124,6 +126,7 @@ describe("cid process init", () => {
   it("leaves existing files untouched when applying remaining scaffold files", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "README.md"), "keep-me\n", "utf8");
+    writeFileSync(join(dir, "Makefile"), "custom:\n\t@echo keep-me\n");
     process.chdir(dir);
     const cap = captureStdout();
     try {
@@ -132,6 +135,7 @@ describe("cid process init", () => {
       cap.restore();
     }
     expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("keep-me\n");
+    expect(readFileSync(join(dir, "Makefile"), "utf8")).toBe("custom:\n\t@echo keep-me\n");
     const agents = readFileSync(join(dir, "AGENTS.md"), "utf8");
     expect(agents).toContain("Process.init_state");
     expect(agents).toContain("Process.handle");

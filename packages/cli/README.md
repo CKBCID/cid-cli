@@ -192,7 +192,13 @@ cid --json process new my-process
 
 Creates the directory when it is missing. An existing empty directory is filled. A non-empty directory is refused.
 
-The scaffold includes `AGENTS.md` and SSRI methods `Process.new_context`, `Process.batch`, `Process.handle`, `Process.assemble`, and `Process.init_state` (`handle` replaces the former `filter`). It does not add a payload encoder. The success text points at `AGENTS.md` and `cid process build`.
+The scaffold includes `AGENTS.md` and SSRI methods `Process.new_context`, `Process.batch`, `Process.handle`, `Process.assemble`, and `Process.init_state` (`handle` replaces the former `filter`). It does not add a payload encoder.
+
+From the generated project root, run `make prepare` once to install the Rust target.
+Use `make check` to run the host policy tests and build the contracts, or run
+`make test` and `make build` separately. `make clean` runs `cargo clean` and
+removes `build/release/`. In an older project, `cid process init` can add a
+missing root Makefile and preserves an existing one.
 
 ### process init
 

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildProgram } from "../src/index.js";
+import { findContractMakefiles } from "../src/scaffold/process-build.js";
 import { CliError } from "../src/util.js";
 import {
   DISPATCHER_REV,
@@ -69,6 +70,9 @@ describe("cid process new scaffold", () => {
     expect(result.filesWritten).toContain("AGENTS.md");
     expect(result.filesWritten).toContain("README.md");
     expect(result.filesWritten).toContain("Cargo.toml");
+    expect(result.filesWritten).toContain("Makefile");
+    expect(result.filesWritten).toContain("contracts/demo_process/Makefile");
+    expect(findContractMakefiles(target)).toEqual([join(target, "contracts/demo_process/Makefile")]);
     expect(result.filesWritten).toContain("contracts/demo_process/src/main.rs");
     expect(result.filesWritten).toContain("contracts/demo_process/src/ssri.rs");
     expect(result.filesWritten).toContain("contracts/demo_process/src/verify.rs");
@@ -76,6 +80,12 @@ describe("cid process new scaffold", () => {
     expect(result.filesWritten).toContain(".gitignore");
 
     const agents = readFileSync(join(target, "AGENTS.md"), "utf8");
+    const readme = readFileSync(join(target, "README.md"), "utf8");
+    for (const doc of [agents, readme]) {
+      expect(doc).toContain("make check");
+      expect(doc).toContain("build/release/demo_process");
+      expect(doc).not.toContain("{{");
+    }
     expect(agents).toContain("Process.new_context");
     expect(agents).toContain("Process.batch");
     expect(agents).toContain("Process.handle");
@@ -85,7 +95,6 @@ describe("cid process new scaffold", () => {
     expect(agents).toContain("cid_process_example");
     expect(agents).toMatch(/not.*Spore blindbox Process/i);
     expect(agents).not.toContain("Process.filter");
-    expect(agents).not.toContain("{{");
     expect(agents).not.toContain("payload-blindbox");
     expect(agents).not.toContain("@ckb-cid/payload-blindbox");
 
@@ -140,6 +149,29 @@ describe("cid process new scaffold", () => {
       .join("\n");
     expect(allText).not.toContain("@ckb-cid/payload-blindbox");
     expect(allText).not.toContain("payload-blindbox");
+  });
+
+  it("runs the project targets from the root even when build/ already exists", () => {
+    const target = join(tempDir(), "with spaces");
+    scaffoldProcessProject({ name: "my-process", directory: target });
+    mkdirSync(join(target, "build"));
+    const dryRun = (...args: string[]) =>
+      execFileSync("make", ["-n", ...args], { cwd: target, encoding: "utf8" });
+
+    expect(dryRun("prepare")).toContain("rustup target add riscv64imac-unknown-none-elf");
+    expect(dryRun()).toMatch(/cargo build .* -p my_process\b/);
+    const tests = dryRun("test");
+    expect(tests).toMatch(/cargo test .*?-p my-process-policy\b/);
+    expect(tests).not.toContain("cargo build");
+
+    const check = dryRun("check", "CARGO_ARGS=--offline", "CLANG=clang-18");
+    expect(check).toMatch(/cargo test .*--offline.*-p my-process-policy\b/);
+    expect(check).toMatch(/cargo build .*--offline.*-p my_process\b/);
+    expect(check).toContain('TARGET_CC="clang-18"');
+    expect(check).not.toContain("--locked");
+    const clean = dryRun("clean");
+    expect(clean).toContain("cargo clean");
+    expect(clean).toContain("build/release");
   });
 
   it("allows an empty target directory and refuses a non-empty one", () => {
@@ -252,6 +284,7 @@ describe("cid process new scaffold", () => {
     const payload = JSON.parse(stdout);
     expect(payload.ok).toBe(true);
     expect(payload.command).toBe("process new");
+    expect(payload.filesWritten).toContain("Makefile");
     expect(payload.filesWritten).toContain("AGENTS.md");
     expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.batch");
     expect(readFileSync(join(target, "AGENTS.md"), "utf8")).toContain("Process.handle");

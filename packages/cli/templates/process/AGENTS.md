@@ -11,6 +11,8 @@ This tree was scaffolded by `cid process new` from the generic example Process i
 
 | Path | Role |
 |------|------|
+| `Makefile` | Project commands for building contracts, testing the policy and cleaning artifacts |
+| `contracts/{{CONTRACT_CRATE}}/Makefile` | RISC-V flags, compiler selection and binary output |
 | `contracts/{{CONTRACT_CRATE}}/` | On-chain Process **lock** binary + SSRI handlers |
 | `contracts/{{CONTRACT_CRATE}}/src/main.rs` | `cinnabar_main!` entry: Verify root + SSRI method table |
 | `contracts/{{CONTRACT_CRATE}}/src/ssri.rs` | `Process.new_context`, `Process.batch`, `Process.handle`, `Process.assemble`, `Process.init_state` |
@@ -161,19 +163,24 @@ explicitly ask for one. How `--payload-hex` is produced is the caller’s job.
 
 ## Build and test
 
-Prerequisites: Rust stable (see `rust-toolchain.toml`), `riscv64imac-unknown-none-elf`
-target, clang 16+ for `TARGET_CC`.
+Run these commands from the project root with stable Rust, rustup, Make
+and Clang 16+ with RISC-V support.
 
 ```bash
-# Install RISC-V target
-make -C contracts/{{CONTRACT_CRATE}} prepare
-
-# Build Process RISC-V binary → ../../build/release/{{CONTRACT_CRATE}}
-make -C contracts/{{CONTRACT_CRATE}} build
-
-# Host policy unit tests (no contract link)
-cargo test -p {{POLICY_PACKAGE}}
+make prepare  # Install the riscv64imac-unknown-none-elf target once
+make build    # Default target. Produce build/release/{{CONTRACT_CRATE}}
+make test     # Run {{POLICY_PACKAGE}} tests on the host
+make check    # Run the policy tests and build the contracts
+make clean    # Run cargo clean and remove build/release/
 ```
+
+Keep the root targets phony so an existing `build/` directory cannot suppress
+compilation. Keep RISC-V settings in the contract Makefiles. The root
+`prepare` and `build` targets delegate to `contracts/*/Makefile`, and
+`cid process build` also calls the contract Makefiles directly.
+Pass compiler overrides with `make build CLANG=clang-18`. A fresh scaffold
+has no `Cargo.lock`, so use `make check CARGO_ARGS=--locked` only after the
+first Cargo run.
 
 Full FakeRpc / SSRI round-trips live in the dispatcher monorepo (`tests/src/process_example.rs`)
 and are not copied here. Wire integration tests when you have a local executor + fixtures.

@@ -46,9 +46,20 @@ created `Cargo.lock`, use `make check CARGO_ARGS=--locked` to keep it unchanged.
 
 1. Customize `crates/{{POLICY_PACKAGE}}` (deposit minimum, fee rate, asset rules).
 2. Adjust SSRI / Verify in `contracts/{{CONTRACT_CRATE}}/src/` as needed.
-3. Build with `make build` or `cid process build`, then run `cid process deploy --contract {{CONTRACT_CRATE}} --tag v0.1.0`.
-4. `cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0` to mint the state cell
+3. Build with `make build` or `cid process build`. Choose a funded account from
+   `ckb-cli account list` to sign and pay for the testnet deployment. By default,
+   the payer owns the code cell and controls upgrades. To assign a different owner,
+   add `--contract-owner-address` followed by that account's testnet address.
+
+   ```bash
+   printf 'Payer testnet address > ' && read -r PAYER_ADDRESS &&
+   cid process deploy --contract {{CONTRACT_CRATE}} --tag v0.1.0 \
+     --payer-address "$PAYER_ADDRESS"
+   ```
+
+4. After confirmation, run `cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0` to mint the state cell
    (`Process.init_state` supplies initial data). Point `processTypeHash` /
-   `--process-type-hash` at the printed state TYPE_ID script hash.
+   `--process-type-hash` at the printed state TYPE_ID script hash. State creation
+   automatically selects its own payer from `ckb-cli account list`.
 
 See **AGENTS.md** for the Process SSRI interface and on-chain verification expectations.

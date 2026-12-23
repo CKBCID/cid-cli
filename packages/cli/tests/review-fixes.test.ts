@@ -467,6 +467,8 @@ describe("cinnabar missing on PATH still errors non-interactively", () => {
         "demo",
         "--tag",
         "v0.1.0",
+        "--payer-address",
+        "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygfhutwy",
       ]),
     ).rejects.toThrow(/ckb-cinnabar is not installed/);
     expect(cargo.some((c) => c.startsWith("cargo "))).toBe(false);

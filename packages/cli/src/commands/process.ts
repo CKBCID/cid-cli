@@ -1,8 +1,10 @@
 import { Command } from "commander";
+import { predefined } from "@ckb-lumos/config-manager";
+import { parseAddress } from "@ckb-lumos/helpers";
 import { scaffoldProcessProject } from "../scaffold/process-new.js";
 import { defaultInitProjectName, runProcessInit } from "../scaffold/process-init.js";
 import { buildAllContracts } from "../scaffold/process-build.js";
-import type { GlobalOpts } from "../config.js";
+import type { GlobalOpts, NetworkName } from "../config.js";
 import { CliError, printResult } from "../util.js";
 import { autoPrompter, createPrompter, isInteractive } from "../io.js";
 import { explicitOrDefaultNetwork } from "../network-flag.js";
@@ -12,8 +14,27 @@ import {
   listDeploymentRecords,
 } from "../ckb/deployment.js";
 import { deployWithCinnabar, ensureCinnabar, migrateWithCinnabar } from "../ckb/cinnabar.js";
-import { defaultPayerAddress, ensureCkbCli } from "../ckb/ckb-cli.js";
+import { ensureCkbCli } from "../ckb/ckb-cli.js";
 import { registerStateCommands } from "./state.js";
+
+interface DeployOptions {
+  contract: string;
+  tag: string;
+  payerAddress: string;
+  contractOwnerAddress?: string;
+  typeId: boolean;
+}
+
+function deploymentAddress(value: string, flag: string, network: NetworkName): string {
+  const address = value.trim();
+  const config = network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
+  try {
+    parseAddress(address, { config });
+  } catch {
+    throw new CliError(`${flag} must be a valid ${network} address (${config.PREFIX}1…)`);
+  }
+  return address;
+}
 
 export function registerProcessCommands(parent: Command, getGlobals: () => GlobalOpts): void {
   const processCmd = parent
@@ -114,12 +135,17 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
     )
     .requiredOption("--contract <name>", "contract crate / binary name")
     .requiredOption("--tag <tag>", "deployment tag (e.g. v0.1.0)")
+    .requiredOption("--payer-address <address>", "required ckb-cli account that funds and signs deployment")
+    .option("--contract-owner-address <address>", "address that controls the code cell (default: payer)")
     .option("--no-type-id", "deploy without a Type ID (default is Type ID)")
-    .action(async (opts: { contract: string; tag: string; typeId?: boolean }) => {
+    .action(async (opts: DeployOptions) => {
       const globals = getGlobals();
       const network = explicitOrDefaultNetwork(globals);
-      const contract = opts.contract;
-      const tag = opts.tag;
+      const { contract, tag, typeId } = opts;
+      const payer = deploymentAddress(opts.payerAddress, "--payer-address", network);
+      const contractOwner = opts.contractOwnerAddress === undefined
+        ? payer
+        : deploymentAddress(opts.contractOwnerAddress, "--contract-owner-address", network);
       if (!compiledArtifactExists(process.cwd(), contract)) {
         throw new CliError(
           `compiled artifact missing at ${compiledArtifactPath(process.cwd(), contract)}; run \`cid process build\` (deploy does not auto-build)`,
@@ -127,19 +153,23 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
       }
       await ensureCinnabar(globals);
       await ensureCkbCli(globals);
-      const payer = defaultPayerAddress(network);
-      const typeId = opts.typeId !== false;
       const result = deployWithCinnabar({
         contract,
         tag,
         payerAddress: payer,
+        contractOwnerAddress: contractOwner,
         network,
         typeId,
         cwd: process.cwd(),
       });
       printResult(
         globals,
-        `Deployed ${contract}@${tag} on ${network} (Type ID ${typeId ? "yes" : "no"})\n${result.stdout}`.trim(),
+        [
+          `Deployed ${contract}@${tag} on ${network} (Type ID ${typeId ? "yes" : "no"})`,
+          `  payer: ${payer}`,
+          `  contract owner: ${contractOwner}`,
+          result.stdout,
+        ].join("\n").trim(),
         {
           ok: true,
           command: "process deploy",
@@ -148,6 +178,7 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
           tag,
           typeId,
           payer,
+          contractOwner,
           cinnabar: result.parsed ?? result.stdout,
         },
       );

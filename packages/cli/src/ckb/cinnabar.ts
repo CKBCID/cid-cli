@@ -8,6 +8,7 @@ export interface CinnabarDeployOpts {
   contract: string;
   tag: string;
   payerAddress: string;
+  contractOwnerAddress: string;
   network: NetworkName;
   typeId: boolean;
   cwd: string;
@@ -24,6 +25,7 @@ export interface CinnabarMigrateOpts {
 
 export interface CinnabarResult {
   ok: boolean;
+  status?: number | null;
   stdout: string;
   stderr: string;
   parsed?: Record<string, unknown>;
@@ -45,6 +47,16 @@ export async function ensureCinnabar(globals: GlobalOpts): Promise<void> {
   });
 }
 
+// Both CLI variants report 0.1.0. Check support before signing to avoid
+// retrying a deployment or migration that may already have been submitted.
+function cinnabarOutputFlags(cwd: string): string[] {
+  const help = runCommand(CINNABAR_BIN, ["--help"], { cwd });
+  if (help.status !== 0) {
+    throw new CliError(`ckb-cinnabar --help failed: ${formatCinnabarError(help)}`);
+  }
+  return /^\s*(?:-\w,\s+)?--json(?:\s|$)/m.test(help.stdout) ? ["--json"] : [];
+}
+
 export function invokeCinnabar(args: string[], cwd: string): CinnabarResult {
   if (injected) {
     return injected(args, cwd);
@@ -64,6 +76,7 @@ export function invokeCinnabar(args: string[], cwd: string): CinnabarResult {
   }
   return {
     ok: result.status === 0,
+    status: result.status,
     stdout: result.stdout,
     stderr: result.stderr,
     parsed,
@@ -72,7 +85,7 @@ export function invokeCinnabar(args: string[], cwd: string): CinnabarResult {
 
 export function deployWithCinnabar(opts: CinnabarDeployOpts): CinnabarResult {
   const args = [
-    "--json",
+    ...cinnabarOutputFlags(opts.cwd),
     "--network",
     opts.network,
     "deploy",
@@ -82,6 +95,8 @@ export function deployWithCinnabar(opts: CinnabarDeployOpts): CinnabarResult {
     opts.tag,
     "--payer-address",
     opts.payerAddress,
+    "--contract-owner-address",
+    opts.contractOwnerAddress,
   ];
   if (opts.typeId) {
     args.push("--type-id");
@@ -97,7 +112,7 @@ export function deployWithCinnabar(opts: CinnabarDeployOpts): CinnabarResult {
 
 export function migrateWithCinnabar(opts: CinnabarMigrateOpts): CinnabarResult {
   const args = [
-    "--json",
+    ...cinnabarOutputFlags(opts.cwd),
     "--network",
     opts.network,
     "migrate",
@@ -117,11 +132,16 @@ export function migrateWithCinnabar(opts: CinnabarMigrateOpts): CinnabarResult {
   return result;
 }
 
-function formatCinnabarError(result: CinnabarResult): string {
+function formatCinnabarError(result: Omit<CinnabarResult, "ok">): string {
   const err = result.parsed?.error;
   if (err && typeof err === "object") {
     const obj = err as { message?: string; kind?: string };
     return obj.message || obj.kind || JSON.stringify(err);
   }
-  return (result.stderr || result.stdout || "unknown error").trim();
+  // Live signing inherits stderr, so the diagnostic may already be on the terminal.
+  return (
+    result.stderr.trim() ||
+    result.stdout.trim() ||
+    (result.status == null ? "no exit status" : `exit code ${result.status}`)
+  );
 }

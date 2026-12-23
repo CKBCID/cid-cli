@@ -239,14 +239,48 @@ describe("cid process build", () => {
   });
 });
 
-describe("cid process deploy / migrate required args", () => {
-  it("deploy requires --contract and --tag", async () => {
+describe("cid process deploy / migrate", () => {
+  // Synthetic secp lock args 0x11… and 0x22… on testnet.
+  const payer = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygfhutwy";
+  const owner = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqfzyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs7lpc2t";
+  const deploy = ["node", "cid", "process", "deploy", "--contract", "simple_orderbook", "--tag", "v0.1.0"];
+
+  function setupDeployment(cinnabarScript?: string): string {
+    const dir = tempDir();
+    mkdirSync(join(dir, "build", "release"), { recursive: true });
+    writeFileSync(join(dir, "build", "release", "simple_orderbook"), "elf");
+    fakeBin(dir, "ckb-cli");
+    fakeBin(dir, "ckb-cinnabar", cinnabarScript);
+    process.chdir(dir);
+    process.env.PATH = `${dir}:/usr/bin:/bin`;
+    setCkbCliAddressFn(() => {
+      throw new Error("deploy must not select a default account");
+    });
+    return dir;
+  }
+
+  it("deploy requires --contract, --tag and --payer-address", async () => {
     await expect(program().parseAsync(["node", "cid", "process", "deploy"])).rejects.toThrow(
       /required option|--contract|--tag/i,
     );
     await expect(
       program().parseAsync(["node", "cid", "process", "deploy", "--contract", "demo"]),
     ).rejects.toThrow(/required option|--tag/i);
+    await expect(program().parseAsync(deploy)).rejects.toThrow(/--payer-address/);
+    await expect(
+      program().parseAsync([...deploy, "--contract-owner-address", owner]),
+    ).rejects.toThrow(/--payer-address/);
+  });
+
+  it.each([
+    { flags: ["--payer-address", "  "], error: /--payer-address.*testnet/ },
+    { flags: ["--payer-address", payer, "--contract-owner-address", ""], error: /--contract-owner-address.*testnet/ },
+    { flags: ["--network", "mainnet", "--payer-address", payer], error: /--payer-address.*mainnet/ },
+    { flags: ["--payer-address", payer, "--contract-owner-address", "ckt1bad"], error: /--contract-owner-address.*testnet/ },
+  ])("rejects invalid deploy inputs before calling cinnabar: $flags", async ({ flags, error }) => {
+    setupDeployment();
+    setSpawnFn(() => { throw new Error("unexpected tool invocation"); });
+    await expect(program().parseAsync([...deploy, ...flags])).rejects.toThrow(error);
   });
 
   it("migrate requires --contract, --from-tag, and --to-tag", async () => {
@@ -280,46 +314,98 @@ describe("cid process deploy / migrate required args", () => {
         "demo",
         "--tag",
         "v0.1.0",
+        "--payer-address",
+        payer,
       ]),
     ).rejects.toThrow(/process build/);
   });
 
-  it("deploy runs live ckb-cinnabar with Type ID and ckb-cli payer (no dry-run, no privkey-env)", async () => {
-    const dir = tempDir();
-    mkdirSync(join(dir, "build", "release"), { recursive: true });
-    writeFileSync(join(dir, "build", "release", "demo"), "elf");
-    fakeBin(dir, "ckb-cinnabar");
-    fakeBin(dir, "ckb-cli");
-    process.chdir(dir);
-    process.env.PATH = `${dir}:/usr/bin:/bin`;
-    setCkbCliAddressFn(() => "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqsgqp");
+  it.each([
+    { flags: [], expectedOwner: payer, typeId: true },
+    { flags: ["--contract-owner-address", owner, "--no-type-id"], expectedOwner: owner, typeId: false },
+  ])("deploy passes the selected payer and effective owner exactly once: $flags", async ({ flags, expectedOwner, typeId }) => {
+    setupDeployment('#!/bin/sh\necho "      --json  Print JSON"\n');
     const invocations: string[][] = [];
     setCinnabarFn((args) => {
       invocations.push(args);
       return { ok: true, stdout: `{"ok":true}`, stderr: "", parsed: { ok: true } };
     });
     const cap = captureStdout();
-    await program().parseAsync([
-      "node",
-      "cid",
-      "--json",
-      "process",
-      "deploy",
-      "--contract",
-      "demo",
-      "--tag",
-      "v0.1.0",
+    let stdout: string;
+    try {
+      await program().parseAsync([...deploy, "--json", "--payer-address", payer, ...flags]);
+    } finally {
+      stdout = cap.restore();
+    }
+    expect(JSON.parse(stdout)).toMatchObject({
+      payer, contractOwner: expectedOwner, typeId, cinnabar: { ok: true },
+    });
+    expect(invocations).toEqual([[
+      "--json", "--network", "testnet", "deploy",
+      "--contract-name", "simple_orderbook", "--tag", "v0.1.0",
+      "--payer-address", payer, "--contract-owner-address", expectedOwner,
+      ...(typeId ? ["--type-id"] : []),
+    ]]);
+  });
+
+  it.each([
+    { command: "deploy", flags: ["--tag", "v0.1.0", "--payer-address", payer] },
+    { command: "migrate", flags: ["--from-tag", "v0.1.0", "--to-tag", "v0.1.1"] },
+  ])("$command keeps cid --json working with a text-only ckb-cinnabar", async ({ command, flags }) => {
+    const dir = setupDeployment(`#!/bin/sh
+echo "$*" >> calls
+if [ "$1" = "--help" ]; then
+  echo "  -n, --network <NETWORK>"
+  exit 0
+fi
+if [ "$1" = "--json" ]; then
+  echo "unexpected argument '--json' found" >&2
+  exit 2
+fi
+echo "Transaction hash: 0x1234"
+`);
+    const cap = captureStdout();
+    let stdout: string;
+    try {
+      await program().parseAsync([
+        "node", "cid", "--json", "process", command, "--contract", "simple_orderbook", ...flags,
+      ]);
+    } finally {
+      stdout = cap.restore();
+    }
+    expect(JSON.parse(stdout).cinnabar).toContain("Transaction hash: 0x1234");
+    const extra = command === "deploy" ? `--contract-owner-address ${payer} --type-id` : "--type-id-mode keep";
+    expect(readFileSync(join(dir, "calls"), "utf8").trim().split("\n")).toEqual([
+      "--help",
+      `--network testnet ${command} --contract-name simple_orderbook ${flags.join(" ")} ${extra}`,
     ]);
-    cap.restore();
-    expect(invocations).toHaveLength(1);
-    const args = invocations[0]!;
-    expect(args).toContain("--type-id");
-    expect(args).toContain("demo");
-    expect(args).toContain("v0.1.0");
-    expect(args).not.toContain("--dry-run");
-    expect(args).not.toContain("--privkey-env");
-    expect(args).toContain("--network");
-    expect(args).toContain("testnet");
+  });
+
+  it("stops before deployment if the cinnabar capability check fails", async () => {
+    setupDeployment();
+    const calls: string[][] = [];
+    setSpawnFn((_file, args) => {
+      calls.push(args);
+      return { status: 1, stdout: "", stderr: "could not load library" };
+    });
+    await expect(program().parseAsync([...deploy, "--payer-address", payer]))
+      .rejects.toThrow(/--help failed: could not load library/);
+    expect(calls).toEqual([["--help"]]);
+  });
+
+  it("reports the exit code without retrying when cinnabar writes directly to the terminal", async () => {
+    setupDeployment();
+    const calls: string[][] = [];
+    setSpawnFn((_file, args) => {
+      calls.push(args);
+      return args[0] === "--help"
+        ? { status: 0, stdout: "      --json\n", stderr: "" }
+        : { status: 2, stdout: "", stderr: "" };
+    });
+    await expect(program().parseAsync([...deploy, "--payer-address", payer]))
+      .rejects.toThrow(/deploy failed: .*exit code 2/);
+    expect(calls.filter((args) => args.includes("deploy"))).toHaveLength(1);
+    expect(calls[1]?.[0]).toBe("--json");
   });
 
   it("deploy asks to install cinnabar when the binary is missing (non-interactive errors)", async () => {
@@ -339,6 +425,8 @@ describe("cid process deploy / migrate required args", () => {
         "demo",
         "--tag",
         "v0.1.0",
+        "--payer-address",
+        payer,
       ]),
     ).rejects.toThrow(/ckb-cinnabar is not installed/);
   });

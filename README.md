@@ -16,7 +16,30 @@ Use `cid` to build and deploy a **Process** for [Common Intention Dispatch (CID)
 Start in **terminal A** with Node.js 22.19, npm, Git, Rust via [rustup](https://rustup.rs/), Make and a RISC-V capable Clang (tested with Clang 16). The commands below use CKB Testnet. You can develop and build locally without a wallet.
 
 ```bash
-npm install -g @ckb-cid/cli@0.1.7
+npm install -g @ckb-cid/cli
+cid process deploy --help
+```
+
+Check that the help lists `--payer-address`. The npm release `0.1.7` predates this option.
+
+<details>
+<summary>If the option is missing, use the CLI from this checkout</summary>
+
+With pnpm 9, run these commands from the root of the [cid-cli repository](https://github.com/CKBCID/cid-cli). The shell function uses the local build from any directory in terminal A.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --filter '@ckb-cid/cli...' exec tsc -p tsconfig.json
+CID_CLI_JS="$PWD/packages/cli/bin/cid.js"
+cid() { node "$CID_CLI_JS" "$@"; }
+cid process deploy --help
+```
+
+</details>
+
+Create a Process in your usual projects directory.
+
+```bash
 cid process new my-process
 cd my-process
 ```
@@ -75,15 +98,21 @@ printf 'network: testnet\nrpcUrl: https://testnet.ckb.dev/rpc\n' > cid.yaml
 export CID_CONFIG="$PWD/cid.yaml"
 ```
 
-The CLI selects the first account with a key. Use a dedicated standard secp256k1 account (`ckb-cli account new` if needed). Fund its `ckt1…` address with [testnet CKB](https://faucet.nervos.org/). Budget roughly one CKB per byte of the executable, plus cell overhead, state capacity, change and fees.
+Choose a standard secp256k1 account from the list (`ckb-cli account new` creates one). Fund its `ckt1…` address with [testnet CKB](https://faucet.nervos.org/). Budget roughly one CKB per byte of the executable, plus cell overhead, state capacity, change and fees.
 
-**Both commands below sign and broadcast testnet transactions.** First deploy the compiled code under a version tag.
+**Deployment and state creation each sign and broadcast a testnet transaction.** The required `--payer-address` selects the account that signs the deployment and pays for the code cell and fees.
+
+The payer owns the code cell by default. To give another account control over upgrades, set `OWNER_ADDRESS` to its testnet address and append `--contract-owner-address "$OWNER_ADDRESS"` to the command below. Choose an owner that can sign future migrations with `ckb-cli`.
 
 ```bash
-cid --network testnet process deploy --contract my_process --tag v0.1.0
+printf 'Payer testnet address > ' && read -r PAYER_ADDRESS &&
+cid --network testnet process deploy --contract my_process --tag v0.1.0 \
+  --payer-address "$PAYER_ADDRESS"
 ```
 
-Check `deployment/testnet/my_process.json` and wait for the deployment transaction to [confirm](https://pudge.explorer.nervos.org/). Keep the binary in place. Reuse the tag to create a state cell initialized by `Process.init_state`.
+Check `payer_address` and `contract_owner_address` in `deployment/testnet/my_process.json` and wait for the deployment transaction to [confirm](https://pudge.explorer.nervos.org/). Keep the binary in place. Reuse the tag to create a state cell initialized by `Process.init_state`.
+
+`process state create` selects its own payer automatically from `ckb-cli account list`. If you have multiple accounts, check which [account it selects](packages/cli/README.md#process-state-create) and fund that account too.
 
 ```bash
 cid --network testnet process state create --contract my_process --tag v0.1.0
@@ -225,6 +254,8 @@ The estimate includes fees. Approval opens the wallet to sign and broadcast. Sav
 For diagnostics, offline encoding, CLI submission and upgrades, see the [command reference](packages/cli/README.md) or run `cid --help`.
 
 ## Video walkthrough
+
+When following the video, add `--payer-address` to the [deployment command](#deploy-the-code-and-create-an-instance). The recording predates this requirement.
 
 [![Play the CID CLI walkthrough on Google Drive](docs/cid-cli-walkthrough.png)](https://drive.google.com/file/d/1IovM8CtnkQ6wM_jVmBaOJRctFus_HAUF/view?usp=drivesdk)
 

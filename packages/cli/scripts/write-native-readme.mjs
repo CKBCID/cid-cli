@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const pinPath = join(repoRoot, "packages", "cinnabar-bin", "PIN.json");
 
 function displayPath(path) {
   if (!path) return "";
@@ -45,16 +44,6 @@ function detectFormat(buf) {
     return "pe";
   }
   return "unknown";
-}
-
-function pinnedCinnabarRev() {
-  if (!existsSync(pinPath)) return "";
-  try {
-    const pin = JSON.parse(readFileSync(pinPath, "utf8"));
-    return typeof pin.rev === "string" ? pin.rev : "";
-  } catch {
-    return "";
-  }
 }
 
 function existingReadme(destDir) {
@@ -109,16 +98,23 @@ export function writeNativeReadme(destDir, platformKey, extras = {}) {
   const cinnabarPath = join(destDir, cinnabar);
   if (existsSync(cinnabarPath)) {
     const bytes = readFileSync(cinnabarPath);
+    const verifiedCinnabar = Boolean(extras.cinnabarRev);
     const source = extras.cinnabarSource || fieldFromSection(cinnabarPrev, "Source");
-    const format = extras.cinnabarFormat || detectFormat(bytes);
+    const format = extras.cinnabarFormat || fieldFromSection(cinnabarPrev, "Format") || detectFormat(bytes);
     const target = extras.cinnabarTarget || fieldFromSection(cinnabarPrev, "Cargo target");
-    const rev = extras.cinnabarRev || pinnedCinnabarRev() || fieldFromSection(cinnabarPrev, "Cinnabar rev");
+    // Only a verified Cinnabar copy/build may stamp rev and SHA-256. An SSRI-only
+    // rewrite must keep the previously recorded provenance so a later pin check
+    // can still see a stale or mismatched artifact.
+    const rev = extras.cinnabarRev || fieldFromSection(cinnabarPrev, "Cinnabar rev");
+    const sha = verifiedCinnabar
+      ? sha256File(cinnabarPath)
+      : fieldFromSection(cinnabarPrev, "SHA-256");
     lines.push("## Embedded ckb-cinnabar", "", `Binary: \`${cinnabar}\``);
     if (source) lines.push(`Source: \`${displayPath(source)}\``);
     if (format) lines.push(`Format: \`${format}\``);
     if (target) lines.push(`Cargo target: \`${target}\``);
     if (rev) lines.push(`Cinnabar rev: \`${rev}\``);
-    lines.push(`SHA-256: \`${sha256File(cinnabarPath)}\``);
+    if (sha) lines.push(`SHA-256: \`${sha}\``);
     lines.push("");
   }
 

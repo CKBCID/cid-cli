@@ -97,4 +97,68 @@ if (restored.status !== 0) {
   process.exit(1);
 }
 
+function runNativeBuild() {
+  return spawnSync("pnpm", ["--dir", join(root, "..", "cli"), "run", "build:native"], {
+    cwd: join(root, "..", ".."),
+    encoding: "utf8",
+    env: { ...process.env, CID_REBUILD_CINNABAR: "" },
+  });
+}
+
+try {
+  const pin = JSON.parse(originalPin);
+  pin.rev = "1111111111111111111111111111111111111111";
+  writeFileSync(pinPath, `${JSON.stringify(pin, null, 2)}\n`);
+  const nativePin = runNativeBuild();
+  if (nativePin.status === 0) {
+    console.error("expected build:native to fail when PIN.json does not match staged Cinnabar metadata");
+    process.exit(1);
+  }
+  const nativePinOut = `${nativePin.stdout}${nativePin.stderr}`;
+  if (!/PIN\.json|does not match PIN/.test(nativePinOut)) {
+    console.error("build:native pin mismatch should fail the provenance check:", nativePinOut);
+    process.exit(1);
+  }
+  const readmeAfterNativePin = readFileSync(readmePath, "utf8");
+  if (readmeAfterNativePin.includes("1111111111111111111111111111111111111111")) {
+    console.error("SSRI/native build stamped a new PIN rev onto the staged binary");
+    process.exit(1);
+  }
+} finally {
+  writeFileSync(pinPath, originalPin);
+  writeFileSync(readmePath, originalReadme);
+}
+
+try {
+  const tampered = originalReadme.replace(
+    /SHA-256: `[0-9a-f]{64}`\n\n?$/,
+    "SHA-256: `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc`\n",
+  );
+  writeFileSync(readmePath, tampered);
+  const nativeSha = runNativeBuild();
+  if (nativeSha.status === 0) {
+    console.error("expected build:native to fail when README SHA-256 does not match the staged binary");
+    process.exit(1);
+  }
+  const nativeShaOut = `${nativeSha.stdout}${nativeSha.stderr}`;
+  if (!/SHA-256/.test(nativeShaOut)) {
+    console.error("build:native checksum mismatch should fail the provenance check:", nativeShaOut);
+    process.exit(1);
+  }
+  const readmeAfterNativeSha = readFileSync(readmePath, "utf8");
+  if (!readmeAfterNativeSha.includes("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")) {
+    console.error("SSRI/native build rewrote a mismatched Cinnabar SHA-256 before the check");
+    process.exit(1);
+  }
+} finally {
+  writeFileSync(readmePath, originalReadme);
+  writeFileSync(pinPath, originalPin);
+}
+
+const restoredNative = runNativeBuild();
+if (restoredNative.status !== 0) {
+  console.error("build:native should succeed after restoring provenance:", restoredNative.stderr || restoredNative.stdout);
+  process.exit(1);
+}
+
 console.log("cinnabar build skip ok");

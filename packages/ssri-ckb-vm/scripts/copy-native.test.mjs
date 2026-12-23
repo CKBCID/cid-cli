@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -55,40 +55,48 @@ if (!/expected macho|format elf/i.test(formatFail.stderr + formatFail.stdout)) {
 
 const metaPlatform = "copy-native-meta-test";
 const metaDest = join(root, "..", "cli", "native", metaPlatform);
+const metaTarget = "copy-native-meta-ssri-target";
+const metaPlant = join(root, "target", metaTarget, "release");
 mkdirSync(metaDest, { recursive: true });
+mkdirSync(metaPlant, { recursive: true });
 const cinnabarBytes = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 4, 5, 6, 7]);
+const staleRev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const staleSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 writeFileSync(join(metaDest, "ckb-cinnabar"), cinnabarBytes);
 writeNativeReadme(metaDest, metaPlatform, {
   cinnabarFormat: "elf",
-  cinnabarRev: "bf14b848f3a015cef40b613186f88d21bea9313f",
+  cinnabarRev: staleRev,
 });
-const hostLib = join(root, "target", "release", "libssri_ckb_vm.so");
-if (!existsSync(hostLib)) {
-  console.error("expected host SSRI library for metadata preservation test:", hostLib);
-  rmSync(metaDest, { recursive: true, force: true });
-  process.exit(1);
-}
+const seeded = readFileSync(join(metaDest, "README.md"), "utf8").replace(
+  /SHA-256: `[0-9a-f]{64}`/,
+  `SHA-256: \`${staleSha}\``,
+);
+writeFileSync(join(metaDest, "README.md"), seeded);
+const fixtureLib = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 1, 2, 3, 4]);
+writeFileSync(join(metaPlant, "libssri_ckb_vm.so"), fixtureLib);
 const ssriCopy = runCopy({
+  SSRI_NATIVE_TARGET: metaTarget,
   SSRI_NATIVE_PLATFORM: metaPlatform,
 });
 if (ssriCopy.status !== 0) {
   console.error("SSRI metadata copy failed:", ssriCopy.stderr || ssriCopy.stdout);
   rmSync(metaDest, { recursive: true, force: true });
+  rmSync(join(root, "target", metaTarget), { recursive: true, force: true });
   process.exit(1);
 }
 const readme = readFileSync(join(metaDest, "README.md"), "utf8");
-const cinnabarSha = createHash("sha256").update(cinnabarBytes).digest("hex");
-const ssriSha = createHash("sha256").update(readFileSync(join(metaDest, "libssri_ckb_vm.so"))).digest("hex");
+const ssriSha = createHash("sha256").update(fixtureLib).digest("hex");
 if (
-  !readme.includes(`SHA-256: \`${cinnabarSha}\``) ||
-  !readme.includes("Cinnabar rev: `bf14b848f3a015cef40b613186f88d21bea9313f`") ||
-  !readme.includes("Format: `elf`") ||
+  !readme.includes(`Cinnabar rev: \`${staleRev}\``) ||
+  !readme.includes(`SHA-256: \`${staleSha}\``) ||
   !readme.includes(`SHA-256: \`${ssriSha}\``)
 ) {
-  console.error("SSRI copy dropped Cinnabar metadata or omitted SHA-256:\n", readme);
+  console.error("SSRI copy rewrote Cinnabar provenance or omitted SSRI SHA-256:\n", readme);
   rmSync(metaDest, { recursive: true, force: true });
+  rmSync(join(root, "target", metaTarget), { recursive: true, force: true });
   process.exit(1);
 }
 rmSync(metaDest, { recursive: true, force: true });
+rmSync(join(root, "target", metaTarget), { recursive: true, force: true });
 
 console.log("copy-native cross-target guards ok");

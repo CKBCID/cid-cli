@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CliError } from "../util.js";
 import {
@@ -84,13 +84,14 @@ export function resolveCinnabarBin(
 ): string {
   const override = env[CINNABAR_BIN_ENV]?.trim();
   if (override) {
-    if (!fs.existsSync(override)) {
+    const overridePath = resolve(override);
+    if (!fs.existsSync(overridePath)) {
       throw new CliError(
         `${CINNABAR_BIN_ENV} is set to ${override}, but that file does not exist`,
       );
     }
-    requireRegularFile(override, CINNABAR_BIN_ENV);
-    return ensureExecutable(override);
+    requireRegularFile(overridePath, CINNABAR_BIN_ENV);
+    return ensureExecutable(overridePath);
   }
   const embedded = resolveEmbeddedCinnabarBin(platform, arch);
   if (embedded) {

@@ -501,6 +501,16 @@ describe("embedded cinnabar", () => {
     expect(() => resolveCinnabarBin()).toThrow(/not a regular file/);
   });
 
+  it("resolves a filename-only CID_CINNABAR_BIN against the current directory", () => {
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o755);
+    process.chdir(dir);
+    process.env.CID_CINNABAR_BIN = "ckb-cinnabar";
+    expect(resolveCinnabarBin()).toBe(bin);
+  });
+
   it.each(["EPERM", "EACCES", "EROFS"] as const)(
     "stages a writable cache copy when chmod fails with %s",
     (code) => {

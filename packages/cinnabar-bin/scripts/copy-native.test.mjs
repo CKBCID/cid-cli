@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, copyFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -99,22 +99,18 @@ if (
   process.exit(1);
 }
 
-const hostSsri = join(root, "..", "cli", "native", `${process.platform}-${process.arch}`, "libssri_ckb_vm.so");
-if (existsSync(hostSsri)) {
-  copyFileSync(hostSsri, join(metaDest, "libssri_ckb_vm.so"));
-  writeNativeReadme(metaDest, metaPlatform, {
-    ssriSource: hostSsri,
-    ssriFormat: "elf",
-  });
-  const readmeAfterSsri = readFileSync(join(metaDest, "README.md"), "utf8");
-  if (
-    !readmeAfterSsri.includes(`SHA-256: \`${cinnabarSha}\``) ||
-    !readmeAfterSsri.includes(`Cinnabar rev: \`${pin.rev}\``) ||
-    !readmeAfterSsri.includes("Format: `elf`")
-  ) {
-    console.error("SSRI rewrite dropped Cinnabar metadata:\n", readmeAfterSsri);
-    process.exit(1);
-  }
+writeNativeReadme(metaDest, metaPlatform, {
+  ssriSource: "fixture-libssri_ckb_vm.so",
+  ssriFormat: "elf",
+});
+const readmeAfterSsri = readFileSync(join(metaDest, "README.md"), "utf8");
+if (
+  !readmeAfterSsri.includes(`SHA-256: \`${cinnabarSha}\``) ||
+  !readmeAfterSsri.includes(`Cinnabar rev: \`${pin.rev}\``) ||
+  !readmeAfterSsri.includes("Format: `elf`")
+) {
+  console.error("SSRI rewrite dropped Cinnabar metadata:\n", readmeAfterSsri);
+  process.exit(1);
 }
 
 rmSync(metaDest, { recursive: true, force: true });

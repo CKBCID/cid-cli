@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,10 +47,67 @@ function ensureSource() {
   writeFileSync(join(cacheDir, "rust-toolchain.toml"), readFileSync(join(root, "rust-toolchain.toml")));
 }
 
+function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function cinnabarReadmeSection(readme) {
+  const marker = "## Embedded ckb-cinnabar";
+  const start = readme.indexOf(marker);
+  if (start === -1) return "";
+  const rest = readme.slice(start + marker.length);
+  const next = rest.search(/\n## /);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
+function readmeField(section, label) {
+  const match = section.match(new RegExp(`^${label}: \`([^\`]+)\``, "m"));
+  return match?.[1] ?? "";
+}
+
+function rebuildHint() {
+  return "pass --force, set CID_REBUILD_CINNABAR=1, or run pnpm --filter @ckb-cid/cli run build:cinnabar";
+}
+
+function assertStagedMatchesPin(stagedPath) {
+  const nativeDir = join(root, "..", "cli", "native", platform);
+  const readmePath = join(nativeDir, "README.md");
+  if (!existsSync(readmePath)) {
+    console.error(
+      `cinnabar-bin: staged ${platform} binary exists but ${readmePath} is missing; ${rebuildHint()}`,
+    );
+    process.exit(1);
+  }
+  const section = cinnabarReadmeSection(readFileSync(readmePath, "utf8"));
+  const recordedRev = readmeField(section, "Cinnabar rev");
+  const recordedSha = readmeField(section, "SHA-256");
+  const actualSha = sha256File(stagedPath);
+  if (!recordedRev || !recordedSha) {
+    console.error(
+      `cinnabar-bin: staged ${platform} README is missing Cinnabar rev or SHA-256; ${rebuildHint()}`,
+    );
+    process.exit(1);
+  }
+  if (recordedRev !== pin.rev) {
+    console.error(
+      `cinnabar-bin: staged ${platform} binary was recorded at rev ${recordedRev}, but PIN.json is ${pin.rev}; ${rebuildHint()}`,
+    );
+    process.exit(1);
+  }
+  if (recordedSha !== actualSha) {
+    console.error(
+      `cinnabar-bin: staged ${platform} binary SHA-256 ${actualSha} does not match README ${recordedSha}; ${rebuildHint()}`,
+    );
+    process.exit(1);
+  }
+  return recordedRev;
+}
+
 const staged = stagedBinPath();
 if (!force && existsSync(staged)) {
+  const recordedRev = assertStagedMatchesPin(staged);
   writeNativeReadme(join(root, "..", "cli", "native", platform), platform, {
-    cinnabarRev: pin.rev,
+    cinnabarRev: recordedRev,
   });
   console.log(
     `cinnabar-bin: using staged ${platform} binary; pass --force or set CID_REBUILD_CINNABAR=1 to rebuild`,

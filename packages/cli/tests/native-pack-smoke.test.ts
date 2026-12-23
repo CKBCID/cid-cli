@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveCinnabarBin, setCinnabarChmodSyncForTests } from "../src/ckb/native-cinnabar.js";
 import { createRequire } from "node:module";
@@ -15,10 +14,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const cliRoot = join(here, "..");
 const repoFixtures = join(cliRoot, "..", "ssri-ckb-vm", "fixtures");
 const tempDirs: string[] = [];
+const origHome = process.env.HOME;
 
 afterEach(() => {
   setCinnabarChmodSyncForTests(undefined);
   vi.restoreAllMocks();
+  if (origHome === undefined) {
+    delete process.env.HOME;
+  } else {
+    process.env.HOME = origHome;
+  }
   while (tempDirs.length) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -169,7 +174,7 @@ console.log(JSON.stringify({ ok: true, platform: key, lib, cinnabar: cinnabarBin
     const key = `${process.platform}-${process.arch}`;
     const packed = join(layout, "native", key, "ckb-cinnabar");
     chmodSync(packed, 0o644);
-    expect(statSync(packed).mode & 0o111).toBe(0);
+    expect(statSync(packed).mode & 0o100).toBe(0);
     const script = join(layout, "resolve-0644.mjs");
     writeFileSync(
       script,
@@ -179,7 +184,7 @@ import { statSync } from "node:fs";
 const layout = ${JSON.stringify(layout)};
 const cinnabar = await import(pathToFileURL(join(layout, "dist/ckb/native-cinnabar.js")).href);
 const bin = cinnabar.resolveCinnabarBin();
-if ((statSync(bin).mode & 0o111) === 0) {
+if ((statSync(bin).mode & 0o100) === 0) {
   throw new Error("resolved cinnabar is still not executable: " + bin);
 }
 console.log(bin);
@@ -199,6 +204,9 @@ console.log(bin);
   });
 
   it("falls back to a user cache copy when chmod of a 0644 binary fails with EPERM", () => {
+    const home = mkdtempSync(join(tmpdir(), "cid-cinnabar-home-"));
+    tempDirs.push(home);
+    process.env.HOME = home;
     const layout = packCleanCliLayout();
     const key = `${process.platform}-${process.arch}`;
     const packed = join(layout, "native", key, "ckb-cinnabar");
@@ -213,8 +221,8 @@ console.log(bin);
     });
     const resolved = resolveCinnabarBin({ ...process.env, CID_CINNABAR_BIN: packed });
     const sha = createHash("sha256").update(readFileSync(packed)).digest("hex");
-    expect(resolved).toBe(join(homedir(), ".cid", "cache", "cinnabar", sha, "ckb-cinnabar"));
-    expect(statSync(resolved).mode & 0o111).not.toBe(0);
+    expect(resolved).toBe(join(home, ".cid", "cache", "cinnabar", sha, "ckb-cinnabar"));
+    expect(statSync(resolved).mode & 0o100).not.toBe(0);
     const help = spawnSync(resolved, ["--help"], { encoding: "utf8" });
     expect(help.status, help.stderr || help.stdout).toBe(0);
   });

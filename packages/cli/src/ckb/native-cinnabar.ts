@@ -45,11 +45,32 @@ export function nativeCinnabarCandidates(
   return dirs.map((dir) => join(dir, name));
 }
 
+function requireRegularFile(path: string, label: string): void {
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(path);
+  } catch (err) {
+    throw new CliError(
+      `${label} ${path} could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!st.isFile()) {
+    throw new CliError(`${label} ${path} is not a regular file`);
+  }
+}
+
 export function resolveEmbeddedCinnabarBin(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
 ): string | undefined {
-  return nativeCinnabarCandidates(platform, arch).find((p) => fs.existsSync(p));
+  for (const candidate of nativeCinnabarCandidates(platform, arch)) {
+    if (!fs.existsSync(candidate)) {
+      continue;
+    }
+    requireRegularFile(candidate, "embedded ckb-cinnabar");
+    return candidate;
+  }
+  return undefined;
 }
 
 /**
@@ -68,6 +89,7 @@ export function resolveCinnabarBin(
         `${CINNABAR_BIN_ENV} is set to ${override}, but that file does not exist`,
       );
     }
+    requireRegularFile(override, CINNABAR_BIN_ENV);
     return ensureExecutable(override);
   }
   const embedded = resolveEmbeddedCinnabarBin(platform, arch);
@@ -84,13 +106,31 @@ export function resolveCinnabarBin(
   );
 }
 
+function currentUid(): number | undefined {
+  return typeof process.getuid === "function" ? process.getuid() : undefined;
+}
+
+function canExecute(path: string): boolean {
+  try {
+    fs.accessSync(path, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ownerCanExecute(path: string, mode: number): boolean {
+  return (mode & 0o100) !== 0 && canExecute(path);
+}
+
 /** pnpm pack can drop the executable bit; restore it before spawning. */
 export function ensureExecutable(path: string): string {
   if (process.platform === "win32") {
     return path;
   }
+  requireRegularFile(path, "ckb-cinnabar");
   const mode = fs.statSync(path).mode;
-  if ((mode & 0o111) !== 0) {
+  if (ownerCanExecute(path, mode)) {
     return path;
   }
   try {
@@ -115,22 +155,89 @@ function sha256File(path: string): string {
   return createHash("sha256").update(fs.readFileSync(path)).digest("hex");
 }
 
-function cacheRoots(): string[] {
+function cacheRootSpecs(): { label: string; components: string[] }[] {
+  const home = homedir();
+  const tmp = tmpdir();
   return [
-    join(homedir(), ".cid", "cache", "cinnabar"),
-    join(tmpdir(), "cid-cinnabar-cache"),
+    {
+      label: "home cinnabar cache",
+      components: [home, join(home, ".cid"), join(home, ".cid", "cache"), join(home, ".cid", "cache", "cinnabar")],
+    },
+    {
+      label: "tmp cinnabar cache",
+      components: [tmp, join(tmp, "cid-cinnabar-cache")],
+    },
   ];
 }
 
-function cachedExecutableMatches(cached: string, source: string, size: number, sha256: string): boolean {
-  if (!fs.existsSync(cached)) {
+function describeUnsafeDir(path: string): string | undefined {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(path);
+  } catch (err) {
+    return `${path} could not be inspected: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return `${path} is not a real directory`;
+  }
+  const uid = currentUid();
+  if (uid !== undefined && st.uid !== uid) {
+    return `${path} is not owned by the current user`;
+  }
+  if ((st.mode & 0o022) !== 0) {
+    return `${path} is writable by group or others`;
+  }
+  return undefined;
+}
+
+function ensureSafeCacheTree(components: string[]): string {
+  for (const dir of components) {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { mode: 0o700 });
+    }
+    const unsafe = describeUnsafeDir(dir);
+    if (unsafe) {
+      throw new CliError(`refusing unsafe cinnabar cache directory: ${unsafe}`);
+    }
+  }
+  return components[components.length - 1]!;
+}
+
+function cachedFileIsTrusted(cached: string): boolean {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(cached);
+  } catch {
     return false;
   }
-  const st = fs.statSync(cached);
-  if (!st.isFile() || st.size !== size || (st.mode & 0o111) === 0) {
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return false;
+  }
+  const uid = currentUid();
+  if (uid !== undefined && st.uid !== uid) {
+    return false;
+  }
+  return ownerCanExecute(cached, st.mode);
+}
+
+function cachedExecutableMatches(cached: string, source: string, size: number, sha256: string): boolean {
+  if (!cachedFileIsTrusted(cached)) {
+    return false;
+  }
+  const st = fs.lstatSync(cached);
+  if (st.size !== size) {
     return false;
   }
   return sha256File(cached) === sha256 && sha256File(source) === sha256;
+}
+
+function cleanupTemp(tmp: string | undefined): void {
+  if (!tmp) return;
+  try {
+    fs.rmSync(tmp, { force: true });
+  } catch {
+    // Best-effort cleanup of a failed staging attempt.
+  }
 }
 
 /**
@@ -141,28 +248,45 @@ function stageExecutableCopy(source: string): string {
   const bytes = fs.readFileSync(source);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const name = basename(source) || nativeCinnabarFileName();
-  let lastError: unknown;
-  for (const root of cacheRoots()) {
-    const dir = join(root, sha256);
-    const dest = join(dir, name);
+  const errors: string[] = [];
+  for (const spec of cacheRootSpecs()) {
+    let tmp: string | undefined;
     try {
+      const root = ensureSafeCacheTree(spec.components);
+      const dir = join(root, sha256);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { mode: 0o700 });
+      }
+      const unsafeDir = describeUnsafeDir(dir);
+      if (unsafeDir) {
+        throw new CliError(`refusing unsafe cinnabar cache directory: ${unsafeDir}`);
+      }
+      const dest = join(dir, name);
       if (cachedExecutableMatches(dest, source, bytes.length, sha256)) {
         return dest;
       }
-      fs.mkdirSync(dir, { recursive: true });
-      const tmp = join(dir, `.${name}.${process.pid}.${Date.now()}.tmp`);
-      fs.writeFileSync(tmp, bytes);
+      tmp = join(dir, `.${name}.${process.pid}.${Date.now()}.tmp`);
+      fs.writeFileSync(tmp, bytes, { mode: 0o600 });
       chmodSyncImpl(tmp, 0o755);
       fs.renameSync(tmp, dest);
+      tmp = undefined;
       chmodSyncImpl(dest, 0o755);
+      if (sha256File(dest) !== sha256) {
+        throw new CliError(`staged ckb-cinnabar at ${dest} failed SHA-256 verification`);
+      }
+      if (!cachedFileIsTrusted(dest)) {
+        throw new CliError(`staged ckb-cinnabar at ${dest} is not a trusted executable`);
+      }
       return dest;
     } catch (err) {
-      lastError = err;
+      errors.push(
+        `${spec.label}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      cleanupTemp(tmp);
     }
   }
   throw new CliError(
-    `ckb-cinnabar at ${source} is not executable and could not be staged to a writable cache: ${
-      lastError instanceof Error ? lastError.message : String(lastError)
-    }`,
+    `ckb-cinnabar at ${source} is not executable and could not be staged to a writable cache: ${errors.join("; ")}`,
   );
 }

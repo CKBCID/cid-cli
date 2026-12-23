@@ -95,6 +95,12 @@ describe("cid help surface", () => {
     expect(out).toMatch(/non-empty/i);
   });
 
+  it("explains the required payer and default contract owner for deploy", () => {
+    const out = helpText(["process", "deploy", "--help"]).replace(/\s+/g, " ");
+    expect(out).toMatch(/--payer-address <address>.*required/i);
+    expect(out).toMatch(/--contract-owner-address <address>.*default.*payer/i);
+  });
+
   it("lists intention subcommands", () => {
     const out = helpText(["intention", "--help"]);
     for (const name of ["encode", "send", "status"]) {

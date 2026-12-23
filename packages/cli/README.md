@@ -226,26 +226,34 @@ Deploy and migrate expect an existing `build/release/<contract>` and leave the b
 
 ### process deploy
 
-Deploy a compiled Process contract with a local [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). `ckb-cli` signs. The signing key is the ckb-cli account, not `CID_INTENTION_PRIVKEY`.
+Deploy a compiled Process contract with a local [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). Choose a funded `ckb-cli` account for each deployment. **`--payer-address` is required**, including when you have only one account. Update older scripts to pass it explicitly.
 
 ```bash
-cid process deploy --contract my_process --tag v0.1.0
-cid --network mainnet process deploy --contract my_process --tag v0.1.0
+ckb-cli account list
+printf 'Payer testnet address > ' && read -r PAYER_ADDRESS &&
+cid process deploy --contract my_process --tag v0.1.0 \
+  --payer-address "$PAYER_ADDRESS"
 ```
+
+By default, the payer owns the code cell. To separate payment from upgrade authority, set `OWNER_ADDRESS` to the intended owner's address and append `--contract-owner-address "$OWNER_ADDRESS"` to the command above. The payer still signs the deployment. Choose an owner that can sign future migrations with `ckb-cli`. Check both addresses in `deployment/<network>/<contract>.json`.
 
 | Option | Role |
 | --- | --- |
 | `--contract <name>` | Contract crate / binary name. Required. |
 | `--tag <tag>` | Deployment tag, for example `v0.1.0`. Required. |
-| `--no-type-id` | Deploy without a Type ID. The default is Type ID. |
+| `--payer-address <address>` | Required. The account that signs with `ckb-cli` and pays the code cell capacity and transaction fee. |
+| `--contract-owner-address <address>` | Optional. Controls the code cell and authorizes later migrations. Defaults to the payer. |
+| `--no-type-id` | Deploy without a Type ID. Keep the default Type ID for `process state create`. |
 
-Network is testnet unless `--network` is set. A missing artifact errors and tells you to run `cid process build`. The payer address is the first `ckb-cli` account that has a private key, or the first account when none report a key, from `ckb-cli account list` under `~/.ckb-cli` (`CKB_CLI_HOME` overrides that home). Create one with `ckb-cli account new` when the list is empty.
+Use testnet addresses (`ckt1…`) by default. For mainnet, pass `--network mainnet` and use mainnet addresses (`ckb1…`). The payer must be able to sign through `ckb-cli` in `~/.ckb-cli` or the directory set by `CKB_CLI_HOME`. Create an account with `ckb-cli account new` if needed. Deployment does not use `CID_INTENTION_PRIVKEY`.
+
+With `cid --json`, deployment reports the selected addresses in `payer` and `contractOwner`. Both deploy and migrate check `ckb-cinnabar --help` before submitting. The `cinnabar` field contains the tool's JSON object when supported or its text output on older builds. CID makes a single deployment or migration attempt.
 
 Missing tools: on a terminal, `ckb-cinnabar` can be installed with `cargo install --git https://github.com/ashuralyk/ckb-cinnabar --locked` after a yes/no prompt. Non-interactive runs print that command and exit. `ckb-cli` is not auto-installed; put it on `PATH` ([releases](https://github.com/nervosnetwork/ckb-cli/releases)).
 
 ### process migrate
 
-Migrate a Process code cell in place via `ckb-cinnabar`. Same signer, network default, and artifact rules as deploy.
+Migrate a Process code cell in place via `ckb-cinnabar`. The owner recorded for `--from-tag` signs and pays for the migration, even if another account paid for deployment. The network default and artifact rules match deploy.
 
 ```bash
 cid process migrate --contract my_process --from-tag v0.1.0 --to-tag v0.1.1
@@ -270,6 +278,8 @@ Reads `deployment/<network>/<contract>.json` in the current directory, including
 ### process state create
 
 Create a Process state cell on-chain. Identity is the state cell **TYPE_ID** (script hash).
+
+State creation selects a payer independently of the deployment addresses. It uses the first account in `ckb-cli account list` whose private-key flag is true or absent. If every account reports false, it falls back to the first entry. Check that the selected account can sign and has enough capacity.
 
 ```bash
 cid process state create --contract my_process --tag v0.1.0

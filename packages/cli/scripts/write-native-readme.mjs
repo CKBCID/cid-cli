@@ -45,6 +45,7 @@ export function writeNativeReadme(destDir, platformKey, extras = {}) {
     if (extras.cinnabarFormat) lines.push(`Format: \`${extras.cinnabarFormat}\``);
     if (extras.cinnabarTarget) lines.push(`Cargo target: \`${extras.cinnabarTarget}\``);
     if (extras.cinnabarRev) lines.push(`Cinnabar rev: \`${extras.cinnabarRev}\``);
+    if (extras.cinnabarSha256) lines.push(`SHA-256: \`${extras.cinnabarSha256}\``);
     lines.push("");
   }
   writeFileSync(join(destDir, "README.md"), `${lines.join("\n")}\n`, "utf8");

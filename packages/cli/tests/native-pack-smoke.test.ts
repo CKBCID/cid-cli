@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -72,12 +73,13 @@ describe("clean published layout native SSRI", () => {
           : "libssri_ckb_vm.so";
       expect(existsSync(join(cliRoot, "native", key, name))).toBe(true);
       const cinnabarPath = join(cliRoot, "native", key, nativeCinnabarName(key));
-      const hostKey = `${process.platform}-${process.arch}`;
-      if (key === hostKey) {
-        expect(existsSync(cinnabarPath), `missing host embedded cinnabar: ${cinnabarPath}`).toBe(true);
-      }
-      if (existsSync(cinnabarPath)) {
-        expect(detectBinFormat(readFileSync(cinnabarPath))).toBe(expectedCinnabarFormat(key));
+      expect(existsSync(cinnabarPath), `missing embedded cinnabar: ${cinnabarPath}`).toBe(true);
+      const bytes = readFileSync(cinnabarPath);
+      expect(detectBinFormat(bytes)).toBe(expectedCinnabarFormat(key));
+      if (key === "darwin-arm64") {
+        expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+          "4c1d560949f66b0247f4000960a4e399a2fbf3137af4bd363588078e0cfc9a91",
+        );
       }
     }
   });

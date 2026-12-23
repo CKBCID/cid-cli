@@ -24,7 +24,8 @@ The embedded Cinnabar revision is pinned in `packages/cinnabar-bin/PIN.json`.
 
 ## Producing artifacts
 
-Host build (copies only the current platform):
+Host build (copies only the current platform and leaves the other committed
+platform directory unchanged):
 
 ```bash
 pnpm --filter @ckb-cid/ssri-ckb-vm run build
@@ -54,10 +55,12 @@ links `libssl.so.3` and `libcrypto.so.3` at runtime.
 
 ### Darwin ARM64 Cinnabar
 
-`packages/cli/native/darwin-arm64/ckb-cinnabar` must be built on a macOS ARM64
-host. A Linux `cargo-zigbuild` of the pinned crate fails while linking Apple
-frameworks (`CoreFoundation`, and with the default TLS stack also `Security`
-and `SystemConfiguration`) because this environment has no MacOSX.sdk.
+`packages/cli/native/darwin-arm64/ckb-cinnabar` is a Mach-O ARM64 executable
+built on macOS ARM64 from the pinned revision. A Linux `cargo-zigbuild` of that
+crate cannot link Apple frameworks (`Security`, `SystemConfiguration`,
+`CoreFoundation`) without MacOSX.sdk, so Linux host builds and `pnpm pack` /
+`prepack` copy only the Linux Cinnabar binary and keep the committed Darwin
+binary in place.
 
 On macOS ARM64, from the repository root:
 
@@ -67,8 +70,9 @@ pnpm --filter @ckb-cid/cinnabar-bin run build
 ```
 
 That host build copies a Mach-O ARM64 `ckb-cinnabar` into
-`packages/cli/native/darwin-arm64/`. Commit that binary before publishing a
-layout that macOS users can run without a separate Cinnabar install.
+`packages/cli/native/darwin-arm64/`. The Darwin binary links macOS system
+frameworks only (`Security`, `SystemConfiguration`, `CoreFoundation`,
+`libiconv.2.dylib`, `libSystem.B.dylib`).
 
 ## Clean-install smoke check
 

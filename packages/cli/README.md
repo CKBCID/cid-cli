@@ -29,7 +29,7 @@ The npm package ships an embedded CKB-VM library and an embedded `ckb-cinnabar` 
 | `linux-x64` | Linux | x86-64 | `libssri_ckb_vm.so` | `ckb-cinnabar` |
 | `darwin-arm64` | macOS | Apple Silicon (ARM64) | `libssri_ckb_vm.dylib` | `ckb-cinnabar` |
 
-Other combinations (for example `darwin-x64`, `linux-arm64`, `win32-x64`) are not in the shipped npm layout. The same list is in `native/SUPPORTED.md` inside the package. Set `CID_CINNABAR_BIN` only when you need to override the embedded Cinnabar executable. The Linux `ckb-cinnabar` binary needs OpenSSL 3 (`libssl.so.3` / `libcrypto.so.3`). Build the Darwin ARM64 Cinnabar binary on macOS ARM64 as described in `native/SUPPORTED.md`.
+Other combinations (for example `darwin-x64`, `linux-arm64`, `win32-x64`) are not in the shipped npm layout. The same list is in `native/SUPPORTED.md` inside the package. Set `CID_CINNABAR_BIN` only when you need to override the embedded Cinnabar executable. The Linux `ckb-cinnabar` binary needs OpenSSL 3 (`libssl.so.3` / `libcrypto.so.3`). The Darwin ARM64 `ckb-cinnabar` binary is a Mach-O executable built on macOS ARM64; see `native/SUPPORTED.md`.
 
 ## Config
 

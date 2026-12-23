@@ -89,7 +89,7 @@ Projects generated from the [Process template in this checkout](packages/cli/tem
 
 ### Deploy the code and create an instance
 
-Use Linux x64 or macOS arm64 for [state creation](packages/cli/native/SUPPORTED.md). Install [ckb-cli v2](https://github.com/nervosnetwork/ckb-cli/releases) on your PATH. `@ckb-cid/cli` ships an embedded `ckb-cinnabar` for those platforms, so a separate Cinnabar install is not required. Produce the Darwin ARM64 Cinnabar binary on macOS ARM64 before publishing that layout; see `packages/cli/native/SUPPORTED.md`.
+Use Linux x64 or macOS arm64 for [state creation](packages/cli/native/SUPPORTED.md). Install [ckb-cli v2](https://github.com/nervosnetwork/ckb-cli/releases) on your PATH. `@ckb-cid/cli` ships an embedded `ckb-cinnabar` for those platforms, so a separate Cinnabar install is not required.
 
 ```bash
 ckb-cli account list

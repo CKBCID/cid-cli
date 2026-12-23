@@ -221,3 +221,9 @@ The estimate includes fees. Approval opens the wallet to sign and broadcast. Sav
 ---
 
 For diagnostics, offline encoding, CLI submission and upgrades, see the [command reference](packages/cli/README.md) or run `cid --help`.
+
+## Video walkthrough
+
+[![Play the CID CLI walkthrough on Google Drive](docs/cid-cli-walkthrough.png)](https://drive.google.com/file/d/1IovM8CtnkQ6wM_jVmBaOJRctFus_HAUF/view?usp=drivesdk)
+
+[Watch on Google Drive](https://drive.google.com/file/d/1IovM8CtnkQ6wM_jVmBaOJRctFus_HAUF/view?usp=drivesdk) · 3:06 · English narration with English and Chinese subtitles

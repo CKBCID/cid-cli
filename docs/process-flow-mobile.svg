@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="688" height="846" viewBox="0 0 688 846" role="img" aria-labelledby="title desc">
+  <title id="title">From Process code to a connected frontend</title>
+  <desc id="desc">Develop a Process with your AI agent, deploy its code and create state. Register the state ID with the sequencer and use that same ID as processTypeHash in the TypeScript SDK.</desc>
+  <defs>
+    <g id="agent">
+      <path d="M-59 50H69" stroke="#abc3bc" stroke-width="7"/>
+      <rect x="-84" y="-43" width="119" height="84" rx="10" fill="#fffefa"/>
+      <path d="M-83-22H33M-66-32h1m10 0h1m10 0h1"/>
+      <path d="M-69-7l14 12-14 12m24 0h20" fill="none" stroke="#078269" stroke-width="6"/>
+      <path d="M40-20v-21"/><circle cx="40" cy="-46" r="7" fill="#ffcf62"/>
+      <rect x="-3" y="-27" width="87" height="64" rx="18" fill="#82eabe"/>
+      <rect x="8" y="-15" width="65" height="33" rx="12" fill="#102f34"/>
+      <path d="M29-4v10M51-4v10" stroke="#ffe074" stroke-width="7"/>
+      <path d="M-15 37H91l-9 13H-1Z" fill="#53bba2"/>
+      <path d="M80-57v20M70-47h20" stroke="#008568"/>
+    </g>
+    <g id="sequencer">
+      <path d="M-62 53H62" stroke="#accac0" stroke-width="7"/>
+      <rect x="-66" y="-46" width="132" height="41" rx="10" fill="#fffef6"/>
+      <rect x="-66" y="-5" width="132" height="41" rx="10" fill="#79e5b5"/>
+      <path d="M-49-25h11m10 0h11m-32 41h11m10 0h11" stroke-width="6"/>
+      <circle cx="44" cy="-25" r="7" fill="#ffdc76" stroke-width="4"/>
+      <path d="M-47 40v6m84-6v6" stroke-width="10"/>
+      <circle cx="54" cy="24" r="33" fill="#ffe28b"/>
+      <path d="M36 25l12 12 22-25" stroke-width="7"/>
+      <path d="M-89 19q-8-29 7-50m-10 3 11-5 3 12M-12-60h64q25 0 33 21m-11-4 12 6 4-13" stroke="#117f6b" stroke-width="4"/>
+    </g>
+    <g id="app">
+      <path d="M-68 51H73" stroke="#accac0" stroke-width="7"/>
+      <rect x="-86" y="-54" width="150" height="99" rx="12" fill="#fffef6"/>
+      <path d="M-85-30H63M-69-42h1m11 0h1m11 0h1"/>
+      <path d="M-56-10l-14 15 14 15m34-30L-8 5l-14 15m-11-32-12 35" stroke="#11816c" stroke-width="6"/>
+      <path d="M12-6l60-19 5 19" fill="#ffce61"/>
+      <rect x="9" y="-9" width="79" height="62" rx="11" fill="#79e5b5"/>
+      <path d="M87 12H64a10 10 0 0 0 0 20h23Z" fill="#fffef6"/>
+      <circle cx="66" cy="22" r="3" fill="#123337" stroke="none"/>
+      <path d="M84-59v18M75-50h18" stroke="#15856b"/>
+    </g>
+  </defs>
+  <rect width="688" height="846" rx="26" fill="#e8f6ef"/>
+  <g fill="#0f3336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+    <use xlink:href="#agent" transform="translate(123 120) scale(1)" fill="none" stroke="#123337" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="238" y="70" font-size="23" font-weight="700" fill="#06755e" text-anchor="start" font-family="Menlo, Consolas, monospace">01</text>
+    <text x="238" y="111" font-size="35" font-weight="740" fill="#0f3336" text-anchor="start">Build a Process</text>
+    <text x="238" y="155" font-size="29" font-weight="450" fill="#27524e" text-anchor="start">Define rules with your agent.</text>
+    <text x="238" y="194" font-size="29" font-weight="450" fill="#27524e" text-anchor="start">Deploy and create state.</text>
+    <path d="M123 198v47m-12-12 12 12 12-12" fill="none" stroke="#0b876f" stroke-linecap="round" stroke-linejoin="round" stroke-width="5"/>
+    <use xlink:href="#sequencer" transform="translate(123 329) scale(1)" fill="none" stroke="#123337" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="238" y="279" font-size="23" font-weight="700" fill="#06755e" text-anchor="start" font-family="Menlo, Consolas, monospace">02</text>
+    <text x="238" y="320" font-size="35" font-weight="740" fill="#0f3336" text-anchor="start">Run the sequencer</text>
+    <text x="238" y="364" font-size="29" font-weight="450" fill="#27524e" text-anchor="start">Start the service and</text>
+    <text x="238" y="403" font-size="29" font-weight="450" fill="#27524e" text-anchor="start">register your Process.</text>
+    <path d="M123 407v47m-12-12 12 12 12-12" fill="none" stroke="#0b876f" stroke-linecap="round" stroke-linejoin="round" stroke-width="5"/>
+    <use xlink:href="#app" transform="translate(123 538) scale(1)" fill="none" stroke="#123337" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="238" y="488" font-size="23" font-weight="700" fill="#06755e" text-anchor="start" font-family="Menlo, Consolas, monospace">03</text>
+    <text x="238" y="529" font-size="35" font-weight="740" fill="#0f3336" text-anchor="start">Connect your app</text>
+    <text x="238" y="573" font-size="29" font-weight="450" fill="#27524e" text-anchor="start">Encode user input and send</text>
+    <text x="238" y="612" font-size="29" font-weight="450" fill="#27524e" text-anchor="start">Intentions with the SDK.</text>
+    <rect x="22" y="653" width="644" height="171" rx="19" fill="#10373b"/>
+    <text x="344" y="703" font-size="33" font-weight="690" fill="#fffdf3" text-anchor="middle">Reuse the same state ID</text>
+    <text x="66" y="750" font-size="27" font-weight="550" fill="#d6ece7" text-anchor="start">Sequencer</text>
+    <text x="611" y="750" font-size="29" font-weight="660" fill="#9af4c7" text-anchor="end" font-family="Menlo, Consolas, monospace">--state-type-id</text>
+    <text x="66" y="793" font-size="27" font-weight="550" fill="#d6ece7" text-anchor="start">SDK</text>
+    <text x="611" y="793" font-size="29" font-weight="660" fill="#9af4c7" text-anchor="end" font-family="Menlo, Consolas, monospace">processTypeHash</text>
+  </g>
+</svg>

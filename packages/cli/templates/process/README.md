@@ -10,6 +10,7 @@ Based on the dispatcher example Process
 
 | Path | Role |
 |------|------|
+| `Makefile` | Project commands for building contracts, testing the policy and cleaning artifacts |
 | `contracts/{{CONTRACT_CRATE}}/` | RISC-V Process **lock** + SSRI (`Process.new_context` / `batch` / `handle` / `assemble` / `init_state`) |
 | `crates/{{POLICY_PACKAGE}}/` | Process-owned business policy (deposit floor, fee, classification, lock args) |
 | `AGENTS.md` | Guidance for developers and coding agents working in this repo |
@@ -20,27 +21,32 @@ Intention payload is **opaque hex** supplied by the caller (for example
 `cid intention encode|send --payload-hex 0x…`). This project does **not** include
 a payload encoder; encode bytes with whatever tool matches your Process.
 
-## Build
+## Build and test
+
+Use stable Rust via rustup, Make and Clang 16 or newer with RISC-V support.
+From the project root, install the Rust target once and run the checks.
 
 ```bash
-# one-time: RISC-V target + clang 16+
-make -C contracts/{{CONTRACT_CRATE}} prepare
-
-# release binary → build/release/{{CONTRACT_CRATE}}
-make -C contracts/{{CONTRACT_CRATE}} build
+make prepare
+make check
 ```
 
-Host-side policy tests (no RISC-V link):
+| Command | What it does |
+|---|---|
+| `make prepare` | Installs the `riscv64imac-unknown-none-elf` Rust target. |
+| `make` or `make build` | Builds the contracts and writes `build/release/{{CONTRACT_CRATE}}`. |
+| `make test` | Runs `{{POLICY_PACKAGE}}` tests on the host. |
+| `make check` | Runs the policy tests and builds the contracts. |
+| `make clean` | Runs `cargo clean` and removes `build/release/`. |
 
-```bash
-cargo test -p {{POLICY_PACKAGE}}
-```
+To select a compiler, run `make build CLANG=clang-18`. Once Cargo has
+created `Cargo.lock`, use `make check CARGO_ARGS=--locked` to keep it unchanged.
 
 ## Next steps
 
 1. Customize `crates/{{POLICY_PACKAGE}}` (deposit minimum, fee rate, asset rules).
 2. Adjust SSRI / Verify in `contracts/{{CONTRACT_CRATE}}/src/` as needed.
-3. `cid process build`, then `cid process deploy --contract {{CONTRACT_CRATE}} --tag v0.1.0`.
+3. Build with `make build` or `cid process build`, then run `cid process deploy --contract {{CONTRACT_CRATE}} --tag v0.1.0`.
 4. `cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0` to mint the state cell
    (`Process.init_state` supplies initial data). Point `processTypeHash` /
    `--process-type-hash` at the printed state TYPE_ID script hash.

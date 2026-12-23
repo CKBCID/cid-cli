@@ -263,6 +263,7 @@ pub fn assemble_handler(
         );
     }
     let input_count = inputs.len();
+    let inputs = inputs.pack();
     let empty_witnesses = || -> Vec<Bytes> { (0..input_count).map(|_| Bytes::default()).collect() };
 
     let mut outputs = Vec::with_capacity(1 + intentions.len());
@@ -276,7 +277,7 @@ pub fn assemble_handler(
     let sized = Transaction::new_builder()
         .raw(
             RawTransaction::new_builder()
-                .inputs(inputs.pack())
+                .inputs(inputs.clone())
                 .outputs(outputs.pack())
                 .outputs_data(outputs_data.into_iter().map(Bytes::from).pack())
                 .build(),
@@ -310,7 +311,7 @@ pub fn assemble_handler(
     let tx = Transaction::new_builder()
         .raw(
             RawTransaction::new_builder()
-                .inputs(inputs.pack())
+                .inputs(inputs)
                 .outputs(outputs.pack())
                 .outputs_data(outputs_data.into_iter().map(Bytes::from).pack())
                 .build(),

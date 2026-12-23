@@ -8,31 +8,14 @@ import { key } from "@ckb-lumos/hd";
 import { bytesToHex } from "@ckb-cid/intention";
 import { toRpcTx } from "./intention-tx.js";
 import { CkbRpc } from "./rpc.js";
-import type { NetworkName } from "../config.js";
 import { CliError } from "../util.js";
 import { CKB_CLI_INSTALL, requireBinary, runCommand, shouldInheritTty } from "../tools.js";
 import type { GlobalOpts } from "../config.js";
 import { ckbCliHome } from "./ckb-cli-home.js";
 
-export interface CkbCliAccount {
-  lockArg?: string;
-  lock_arg?: string;
-  lockHash?: string;
-  lock_hash?: string;
-  address?: { mainnet?: string; testnet?: string } | string;
-  hasPrivateKey?: boolean;
-  has_private_key?: boolean;
-}
-
-export type DefaultAddressFn = (network: NetworkName) => string;
 export type SignAndSendFn = (unsigned: Record<string, unknown>, fromAccount: string) => Promise<string>;
 
-let injectedAddress: DefaultAddressFn | undefined;
 let injectedSign: SignAndSendFn | undefined;
-
-export function setCkbCliAddressFn(fn: DefaultAddressFn | undefined): void {
-  injectedAddress = fn;
-}
 
 export function setCkbCliSignFn(fn: SignAndSendFn | undefined): void {
   injectedSign = fn;
@@ -51,64 +34,6 @@ function ckbCliEnv(): NodeJS.ProcessEnv {
     ...process.env,
     CKB_CLI_HOME: process.env.CKB_CLI_HOME || ckbCliHome(),
   };
-}
-
-export function defaultPayerAddress(network: NetworkName): string {
-  if (injectedAddress) {
-    return injectedAddress(network);
-  }
-  const result = runCommand(
-    "ckb-cli",
-    ["--local-only", "--output-format", "json", "account", "list"],
-    { env: ckbCliEnv() },
-  );
-  if (result.status !== 0) {
-    throw new CliError(
-      `ckb-cli account list failed (need a default account in ${ckbCliHome()}): ${result.stderr || result.stdout}`,
-    );
-  }
-  const parsed = parseAccountList(result.stdout);
-  const withKey = parsed.filter((a) => (a.hasPrivateKey ?? a.has_private_key) !== false);
-  const pick = (withKey[0] ?? parsed[0]) as CkbCliAccount | undefined;
-  if (!pick) {
-    throw new CliError(
-      `ckb-cli has no accounts in ${ckbCliHome()}; create one with \`ckb-cli account new\``,
-    );
-  }
-  return addressForNetwork(pick, network);
-}
-
-function parseAccountList(stdout: string): CkbCliAccount[] {
-  const trimmed = stdout.trim();
-  if (!trimmed) {
-    return [];
-  }
-  try {
-    const json = JSON.parse(trimmed) as unknown;
-    if (Array.isArray(json)) {
-      return json as CkbCliAccount[];
-    }
-    if (json && typeof json === "object" && Array.isArray((json as { accounts?: unknown }).accounts)) {
-      return (json as { accounts: CkbCliAccount[] }).accounts;
-    }
-  } catch {
-    /* fall through to line parse */
-  }
-  const addrs = [...trimmed.matchAll(/\b(ckt1[0-9a-z]+|ckb1[0-9a-z]+)\b/g)].map((m) => m[1]!);
-  return addrs.map((address) => ({ address }));
-}
-
-function addressForNetwork(account: CkbCliAccount, network: NetworkName): string {
-  if (typeof account.address === "string" && account.address) {
-    return account.address;
-  }
-  if (account.address && typeof account.address === "object") {
-    const fromMap = network === "mainnet" ? account.address.mainnet : account.address.testnet;
-    if (fromMap) {
-      return fromMap;
-    }
-  }
-  throw new CliError("ckb-cli default account has no address for this network");
 }
 
 /**

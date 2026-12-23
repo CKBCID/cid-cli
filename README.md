@@ -99,7 +99,7 @@ export CID_CONFIG="$PWD/cid.yaml"
 
 Choose a standard secp256k1 account from the list (`ckb-cli account new` creates one). Fund its `ckt1…` address with [testnet CKB](https://faucet.nervos.org/). Budget roughly one CKB per byte of the executable, plus cell overhead, state capacity, change and fees.
 
-**Deployment and state creation each sign and broadcast a testnet transaction.** The required `--payer-address` selects the account that signs the deployment and pays for the code cell and fees.
+**Deployment and state creation each sign and broadcast a testnet transaction.** The required `--payer-address` selects the account that signs and pays for each of those transactions.
 
 The payer owns the code cell by default. To give another account control over upgrades, set `OWNER_ADDRESS` to its testnet address and append `--contract-owner-address "$OWNER_ADDRESS"` to the command below. Choose an owner that can sign future migrations with `ckb-cli`.
 
@@ -111,10 +111,11 @@ cid --network testnet process deploy --contract my_process --tag v0.1.0 \
 
 Check `payer_address` and `contract_owner_address` in `deployment/testnet/my_process.json` and wait for the deployment transaction to [confirm](https://pudge.explorer.nervos.org/). Keep the binary in place. Reuse the tag to create a state cell initialized by `Process.init_state`.
 
-`process state create` selects its own payer automatically from `ckb-cli account list`. If you have multiple accounts, check which [account it selects](packages/cli/README.md#process-state-create) and fund that account too.
+`process state create` also requires `--payer-address`. Pass the funded `ckt1…` account that should pay for the state cell and fees. It can be the same account used for deployment.
 
 ```bash
-cid --network testnet process state create --contract my_process --tag v0.1.0
+cid --network testnet process state create --contract my_process --tag v0.1.0 \
+  --payer-address "$PAYER_ADDRESS"
 ```
 
 Copy the full **`type id`** (`typeId` in JSON). This is the state cell’s TYPE_ID script hash. Choose the field labeled `type id` and leave `type id args` alone. Each instance gets its own ID, even when several instances share the same deployed code.
@@ -254,7 +255,7 @@ For diagnostics, offline encoding, CLI submission and upgrades, see the [command
 
 ## Video walkthrough
 
-When following the video, add `--payer-address` to the [deployment command](#deploy-the-code-and-create-an-instance). The recording predates this requirement.
+When following the video, add `--payer-address` to the [deployment and state-create commands](#deploy-the-code-and-create-an-instance). The recording predates this requirement.
 
 [![Play the CID CLI walkthrough on Google Drive](docs/cid-cli-walkthrough.png)](https://drive.google.com/file/d/1IovM8CtnkQ6wM_jVmBaOJRctFus_HAUF/view?usp=drivesdk)
 

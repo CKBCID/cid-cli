@@ -1,13 +1,12 @@
 import { Command } from "commander";
-import { predefined } from "@ckb-lumos/config-manager";
-import { parseAddress } from "@ckb-lumos/helpers";
 import { scaffoldProcessProject } from "../scaffold/process-new.js";
 import { defaultInitProjectName, runProcessInit } from "../scaffold/process-init.js";
 import { buildAllContracts } from "../scaffold/process-build.js";
-import type { GlobalOpts, NetworkName } from "../config.js";
+import type { GlobalOpts } from "../config.js";
 import { CliError, printResult } from "../util.js";
 import { autoPrompter, createPrompter, isInteractive } from "../io.js";
 import { explicitOrDefaultNetwork } from "../network-flag.js";
+import { networkAddress } from "../network-address.js";
 import {
   compiledArtifactExists,
   compiledArtifactPath,
@@ -23,17 +22,6 @@ interface DeployOptions {
   payerAddress: string;
   contractOwnerAddress?: string;
   typeId: boolean;
-}
-
-function deploymentAddress(value: string, flag: string, network: NetworkName): string {
-  const address = value.trim();
-  const config = network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
-  try {
-    parseAddress(address, { config });
-  } catch {
-    throw new CliError(`${flag} must be a valid ${network} address (${config.PREFIX}1…)`);
-  }
-  return address;
 }
 
 export function registerProcessCommands(parent: Command, getGlobals: () => GlobalOpts): void {
@@ -142,10 +130,10 @@ export function registerProcessCommands(parent: Command, getGlobals: () => Globa
       const globals = getGlobals();
       const network = explicitOrDefaultNetwork(globals);
       const { contract, tag, typeId } = opts;
-      const payer = deploymentAddress(opts.payerAddress, "--payer-address", network);
+      const payer = networkAddress(opts.payerAddress, "--payer-address", network);
       const contractOwner = opts.contractOwnerAddress === undefined
         ? payer
-        : deploymentAddress(opts.contractOwnerAddress, "--contract-owner-address", network);
+        : networkAddress(opts.contractOwnerAddress, "--contract-owner-address", network);
       if (!compiledArtifactExists(process.cwd(), contract)) {
         throw new CliError(
           `compiled artifact missing at ${compiledArtifactPath(process.cwd(), contract)}; run \`cid process build\` (deploy does not auto-build)`,

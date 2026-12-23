@@ -453,6 +453,8 @@ describe("state create missing ELF error", () => {
       createProcessState({
         contract: "demo",
         tag: "v0.1.0",
+        payerAddress:
+          "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygfhutwy",
         network: "testnet",
         cwd: dir,
         rpcUrl: "https://testnet.ckb.dev/rpc",

@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="618" viewBox="0 0 1280 618" role="img" aria-labelledby="title desc">
+  <title id="title">CID developer tools</title>
+  <desc id="desc">Run cid followed by a subcommand. These examples omit command arguments. Create a Process with process new. Deploy a contract with process deploy. Create a state cell with process state create. Run a sequencer with sequencer start. Encode an Intention with intention encode. Send on testnet with intention send. Track an Intention with intention status. Check your setup with doctor.</desc>
+  <defs>
+  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+    <circle cx="11" cy="11" r="1.4" fill="#c7ded2"/>
+  </pattern>
+  <g id="block" stroke="#103c32" stroke-linejoin="round">
+    <path d="m1 19 34-18 34 18v39L35 76 1 58Z" fill="#8ee9bb"/>
+    <path d="M35 37 69 19v39L35 76Z" fill="#42af89"/>
+    <path d="M1 19 35 1l34 18-34 18Z" fill="#e1ffad"/>
+    <path d="m22 19 13-7 13 7-13 7Z" fill="#19825e" stroke="none"/>
+    <path d="m10 34 14 7" fill="none" stroke="#eefff6"/>
+  </g>
+  <g id="terminal" stroke="#103c32" stroke-linecap="round" stroke-linejoin="round" stroke-width="4">
+    <ellipse cx="166" cy="382" rx="163" ry="22" fill="#cbe5da" stroke="none"/>
+    <path d="M120 278h91l12 56H108Z" fill="#59bb96"/>
+    <path d="M117 300h98l3 13H114Z" fill="#258563" stroke="none"/>
+    <path d="M99 326h131l10 14H89Z" fill="#9fe4c4"/>
+    <rect x="21" y="104" width="296" height="198" rx="20" fill="#238568"/>
+    <rect x="16" y="97" width="296" height="198" rx="20" fill="#9ae4be"/>
+    <path d="M23 138v-17q0-16 16-16h247" fill="none" stroke="#e9ffef" stroke-width="4"/>
+    <rect x="33" y="114" width="262" height="149" rx="9" fill="#0c332d"/>
+    <path d="M34 146H294" stroke="#3a685a" stroke-width="2"/>
+    <g stroke="none">
+      <circle cx="51" cy="131" r="4" fill="#ffc75d"/>
+      <circle cx="64" cy="131" r="4" fill="#d9f994"/>
+      <circle cx="77" cy="131" r="4" fill="#77dfb1"/>
+      <text x="110" y="221" font-size="54" fill="#eefff2" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-weight="700" letter-spacing="-1">cid</text>
+      <rect x="215" y="180" width="17" height="42" rx="1" fill="#d3fa81"/>
+    </g>
+    <path d="m78 187 15 14-15 14" fill="none" stroke="#caf879" stroke-width="6"/>
+    <path d="M42 279h30m10 0h3m10 0h3" stroke-width="3.5"/>
+    <rect x="261" y="273" width="23" height="11" rx="5.5" fill="#d7ff89" stroke-width="3"/>
+    <path d="M17 375v10q0 7 9 7h278q9 0 9-7v-10Z" fill="#44a785"/>
+    <path d="M48 334h234q6 0 10 6l20 33q4 7-5 7H23q-9 0-5-7l20-33q4-6 10-6Z" fill="#c4efd5"/>
+    <g fill="#164938" stroke="none">
+      <path d="M48 343h224" fill="none" stroke="#164938" stroke-width="6" stroke-dasharray="15 7" stroke-linecap="butt"/>
+      <path d="M42 355h198" fill="none" stroke="#164938" stroke-width="6" stroke-dasharray="16 7" stroke-linecap="butt"/>
+      <path d="M36 367h62m130 0h15" stroke="#164938" stroke-width="7" stroke-dasharray="16 7" stroke-linecap="butt"/>
+      <rect x="106" y="363" width="112" height="8" rx="2"/>
+    </g>
+    <path d="M265 351h13l11 20h-38l-3-8h23Z" fill="#ffca60" stroke-width="2.5"/>
+    <g stroke-width="3.5">
+      <path d="M65 81V53h28m166 28V53h-26M164 80v12" fill="none" stroke="#559b7a" stroke-dasharray="3 7"/>
+      <g transform="translate(77 21) scale(.67)">
+        <use xlink:href="#block"/>
+      </g>
+      <g transform="translate(201 21) scale(.67)">
+        <use xlink:href="#block"/>
+      </g>
+      <g transform="translate(129 -5)">
+        <use xlink:href="#block"/>
+      </g>
+      <path d="M61 5v18m-9-9h18m196 7v14m-7-7h14" fill="none" stroke="#369673"/>
+    </g>
+  </g>
+  <g id="project">
+    <path d="M9 31V21q0-6 6-6h22l11 11h32q6 0 6 6v40H9Z" fill="#65c69e"/>
+    <path d="M20 44V27h51v17Z" fill="#fff"/>
+    <rect x="9" y="35" width="78" height="46" rx="7" fill="#abefca"/>
+    <path d="m31 48-10 9 10 9m16-18 10 9-10 9m-5-21-6 24" fill="none" stroke-width="3.7"/>
+    <circle cx="75" cy="72" r="17" fill="#ffd170"/>
+    <path d="M67 72h16m-8-8v16"/>
+  </g>
+  <g id="deploy">
+    <path d="m10 58 40-18 40 18v14L50 91 10 72Z" fill="#50b690"/>
+    <path d="m10 58 40-18 40 18-40 19Z" fill="#d8f8dc"/>
+    <path d="M50 78v12M20 68v2m7 1v2"/>
+    <rect x="18" y="14" width="56" height="47" rx="6" fill="#fbfff7"/>
+    <path d="M19 26h54M26 20h1m6 0h1" stroke-width="3"/>
+    <path d="m35 35-8 8 8 7m17-15 8 8-8 7M46 34l-6 17" fill="none" stroke="#13684e" stroke-width="3.5"/>
+    <path d="M70 58V38H59l18-20 17 20H83v20Z" fill="#ffca60"/>
+  </g>
+  <g id="state">
+    <path d="m11 59 37-19 37 19v13L48 91 11 72Z" fill="#55ba93"/>
+    <path d="m11 59 37-19 37 19-37 19Z" fill="#b6edc9"/>
+    <path d="M48 78v13"/>
+    <g transform="translate(17 6) scale(.87)">
+      <use xlink:href="#block"/>
+    </g>
+    <circle cx="76" cy="69" r="17" fill="#ffce68"/>
+    <path d="M68 69h16m-8-8v16"/>
+  </g>
+  <g id="node">
+    <rect x="16" y="10" width="68" height="25" rx="6" fill="#fffdf4"/>
+    <rect x="16" y="37" width="68" height="25" rx="6" fill="#a3eac4"/>
+    <path d="M27 22h2m9 0h2m19 0h14M27 49h2m9 0h2m19 0h14" fill="none" stroke-width="4.5"/>
+    <path fill="none" d="M50 63v18M17 81h65"/>
+    <rect x="8" y="73" width="16" height="16" rx="4" fill="#79d9af"/>
+    <rect x="42" y="73" width="16" height="16" rx="4" fill="#79d9af"/>
+    <rect x="76" y="73" width="16" height="16" rx="4" fill="#79d9af"/>
+    <circle cx="77" cy="37" r="17" fill="#ffd16a"/>
+    <path d="m72 29 12 8-12 8Z" stroke-width="2"/>
+  </g>
+  <g id="encode">
+    <path d="m9 43 40-30 41 30v37H9Z" fill="#63b592"/>
+    <rect x="22" y="11" width="54" height="58" rx="5" fill="#fffef6"/>
+    <path d="m40 25-9 8 9 8m18-16 9 8-9 8m-6-18-6 21" fill="none"/>
+    <path d="m9 42 40 24 41-24v36q0 7-7 7H16q-7 0-7-7Z" fill="#9fe6bc"/>
+    <path d="m12 82 31-22q6-4 12 0l32 22" fill="#c7f9d2"/>
+    <circle cx="49" cy="61" r="11" fill="#ffce65"/>
+    <path d="M46 61h6"/>
+  </g>
+  <g id="send">
+    <path d="M11 31h15M11 64h14M21 79h12" fill="none" stroke="#49a47f"/>
+    <path d="m13 46 77-33-20 73-25-21-14 12 1-22Z" fill="#95e6c0"/>
+    <path d="M13 46 90 13 32 55Z" fill="#fffef6"/>
+    <path d="M31 77 90 13 32 55Z" fill="#ffce65"/>
+    <path d="m31 77 8-18 8 7Z" fill="#55b38b"/>
+    <path d="M78 55 90 13 44 59" fill="none"/>
+    <path d="M8 87c4 4 15 4 18-3" stroke="#248565" stroke-dasharray="2 7" fill="none"/>
+  </g>
+  <g id="track">
+    <rect x="11" y="13" width="61" height="68" rx="8" fill="#fbfff8"/>
+    <path d="M12 28h59m-49-7h12" fill="none"/>
+    <path d="m21 42 3 3 7-8m-10 20 3 3 7-8m-10 19h6m12-29h20m-20 15h19" fill="none" stroke="#1a855b" stroke-width="3.4"/>
+    <path d="m76 68 15 14q4 4 0 8t-8 0L68 76Z" fill="#ffc761"/>
+    <circle cx="61" cy="60" r="21" fill="#adf0cd"/>
+    <path d="m51 60 7 7 13-14" fill="none" stroke-width="4.3"/>
+  </g>
+  <g id="doctor">
+    <rect x="12" y="14" width="66" height="71" rx="8" fill="#83dbb4"/>
+    <rect x="20" y="23" width="50" height="54" rx="4" fill="#fffef8" stroke-width="2.5"/>
+    <rect x="30" y="8" width="30" height="16" rx="4" fill="#ffd67c"/>
+    <path d="M9 50h20l7-13 9 27 8-20 3 6h23" fill="none" stroke="#156848" stroke-width="4.3"/>
+    <circle cx="74" cy="71" r="18" fill="#ffcf67"/>
+    <path d="m66 70 6 6 11-12" fill="none" stroke-width="4"/>
+  </g>
+  </defs>
+  <rect x="1" y="1" width="1278" height="616" rx="24" fill="#f4faf6" stroke="#cde2d8" stroke-width="2"/>
+  <rect x="425" y="23" width="430" height="572" fill="url(#dots)"/>
+  <g fill="none" stroke="#539b7d" stroke-width="3" stroke-linejoin="round">
+    <g id="wiring">
+      <path d="M449 87h42q20 0 20 20v144M449 235h4q17 0 17 17v11q0 17 17 17h33"/>
+      <path d="M449 383h4q17 0 17-17v-11q0-17 17-17h33M449 531h42q20 0 20-20V375"/>
+      <g fill="#b6ed95" stroke="#247257">
+        <circle cx="449" cy="87" r="6"/><circle cx="449" cy="235" r="6"/>
+        <circle cx="449" cy="383" r="6"/><circle cx="449" cy="531" r="6"/>
+      </g>
+    </g>
+    <use xlink:href="#wiring" transform="translate(1280 0) scale(-1 1)"/>
+  </g>
+  <use xlink:href="#terminal" transform="translate(475 106)"/>
+  <g text-anchor="end" fill="#103c32">
+    <g transform="translate(333 37)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#project"/>
+    </g>
+    <text x="318" y="82" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Create a Process</text>
+    <text x="318" y="120" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">process new</text>
+  </g>
+  <g text-anchor="end" fill="#103c32">
+    <g transform="translate(333 185)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#deploy"/>
+    </g>
+    <text x="318" y="230" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Deploy a contract</text>
+    <text x="318" y="268" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">process deploy</text>
+  </g>
+  <g text-anchor="end" fill="#103c32">
+    <g transform="translate(333 333)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#state"/>
+    </g>
+    <text x="318" y="378" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Create a state cell</text>
+    <text x="318" y="416" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">process state create</text>
+  </g>
+  <g text-anchor="end" fill="#103c32">
+    <g transform="translate(333 481)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#node"/>
+    </g>
+    <text x="318" y="526" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Run a sequencer</text>
+    <text x="318" y="564" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">sequencer start</text>
+  </g>
+  <g text-anchor="start" fill="#103c32">
+    <g transform="translate(847 37)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#encode"/>
+    </g>
+    <text x="962" y="82" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Encode an Intention</text>
+    <text x="962" y="120" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">intention encode</text>
+  </g>
+  <g text-anchor="start" fill="#103c32">
+    <g transform="translate(847 185)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#send"/>
+    </g>
+    <text x="962" y="230" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Send on testnet</text>
+    <text x="962" y="268" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">intention send</text>
+  </g>
+  <g text-anchor="start" fill="#103c32">
+    <g transform="translate(847 333)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#track"/>
+    </g>
+    <text x="962" y="378" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Track an Intention</text>
+    <text x="962" y="416" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">intention status</text>
+  </g>
+  <g text-anchor="start" fill="#103c32">
+    <g transform="translate(847 481)" stroke="#103c32" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#doctor"/>
+    </g>
+    <text x="962" y="526" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-.7">Check your setup</text>
+    <text x="962" y="564" font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="23" fill="#13684e">doctor</text>
+  </g>
+</svg>

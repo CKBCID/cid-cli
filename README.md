@@ -1,215 +1,177 @@
-# @ckb-cid/cli
+# CID CLI
 
-TypeScript monorepo for a globally installable **CID** developer CLI. The binary name is `cid`.
+`cid` is the command-line tool for [Common Intention Dispatch (CID)](https://github.com/CKBCID/ckb-common-intention-dispatcher) on CKB. Use it to build a **Process**, submit an **Intention**, or run a **sequencer**.
 
-The CLI covers **Intention encode / send / status**, Process lifecycle (`new|init|build|deploy|migrate|list|state`), and the keyless sequencer (`start|status|stop|register|unregister` via `cid-backend-daemon`). Intention payload stays opaque `--payload-hex`.
+<picture>
+  <source media="(max-width: 680px)" srcset="docs/capabilities-mobile.svg">
+  <img src="docs/capabilities.svg" alt="Use cid to create and deploy a Process, create its state cell, run a sequencer, encode an Intention, send it on testnet, track its status, and check your setup.">
+</picture>
 
-## Packages
+[Try it offline](#encode-an-intention-offline) · [Build a Process](#build-a-process) · [Run a sequencer](#run-a-sequencer) · [Send on testnet](#send-and-track-an-intention) · [Command reference](packages/cli/README.md)
 
-| Package | Role |
-|---------|------|
-| `@ckb-cid/cli` | `cid` binary |
-| `@ckb-cid/ssri-ckb-vm` | Embedded CKB-VM SSRI host for `Process.init_state` |
-| `@ckb-cid/intention` | Shared `CidArgs` / `CidEntry` molecule encoder |
-| `@ckb-cid/intention-ccc` | CCC-based SDK for CID Intentions (browser + Node.js) |
-| `@ckb-cid/payload-blindbox` | Separate library: Spore blindbox payload encoder (not a CLI dependency) |
+A **Process** defines how to handle requests and update its state on CKB. A user submits a request by locking CKB in an **Intention** cell with a payload for that Process. A **sequencer** runs the Process to assemble and submit transactions for CKB to validate. It needs no user signing keys.
 
-## Install (local / global)
+## Install
 
-```bash
-pnpm install
-pnpm build
-
-# run from the workspace
-pnpm cid --help
-
-# or link the CLI globally after build
-pnpm --filter @ckb-cid/cli exec npm link
-cid --help
-```
-
-`pnpm build` compiles the embedded SSRI CKB-VM into `packages/cli/native/<platform>-<arch>/` for the current host. The published CLI layout ships artifacts for the platforms listed in [`packages/cli/native/SUPPORTED.md`](packages/cli/native/SUPPORTED.md) (currently `linux-x64` and `darwin-arm64`). From a Linux x86-64 host, `pnpm --filter @ckb-cid/ssri-ckb-vm run build:supported` builds both (Darwin via `cargo-zigbuild`). `cid --help` alone does not prove the VM loads — smoke-test a real guest on each supported host.
-
-Published global install (when packages are on npm):
+With Node.js 18 or later, install the [npm package](https://www.npmjs.com/package/@ckb-cid/cli) and check the available commands.
 
 ```bash
 npm install -g @ckb-cid/cli
+cid --version
 cid --help
 ```
 
-## Config
+For any subcommand in the diagram, add `--help` to see its arguments. Try `cid process state create --help`.
 
-Default path: `~/.cid/config.yaml` (override with `--config` or `CID_CONFIG`).
+## Encode an Intention offline
 
-```yaml
+This example uses a fictional Process and user lock. You can run it from any directory without a node, wallet, private key, or testnet CKB.
+
+```bash
+DEMO=$(mktemp -d)
+cat > "$DEMO/config.yaml" <<'YAML'
 network: testnet
-rpcUrl: https://testnet.ckb.dev/rpc
+processTypeHash: "0x0000000000000000000000000000000000000000000000000000000000000042"
+YAML
 
-# CID lock identity = Type-ID script hash of the CID code cell
-cidLock:
-  codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326"
-  hashType: type
+cat > "$DEMO/user-lock.json" <<'JSON'
+{
+  "code_hash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+  "hash_type": "type",
+  "args": "0xaabb"
+}
+JSON
 
-cidLockDep:
-  txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
-  index: 0
-
-# Required for encode/send — Process state TYPE_ID script hash (not Process code hash).
-# Omit or comment until set; send rejects missing / malformed / all-zero placeholders.
-# processTypeHash: "0x…"
-
-sequencerUrl: http://127.0.0.1:9101
-# defaultPlugin: <plugin-id>  # optional plugin identifier
-intentionCapacity: "60000000000"
+cid --config "$DEMO/config.yaml" --json intention encode \
+  --user-lock "$DEMO/user-lock.json" \
+  --payload-hex 0xabcd
 ```
 
-Global flags: `--config <path>`, `--network <testnet|mainnet>` (must match `config.network` when both are set; otherwise config / testnet), `--json`.
+Look for `"ok": true` and `"output": "lock-args"`. The first 32 bytes of `lockArgs` are the Process state ID ending in `0042`. The remaining bytes encode the version, the user's refund lock, and the payload. Add `--output unsigned-tx` to get a transaction skeleton for a wallet to fund and sign.
 
-## Intention encode (generic payload, no private key)
+For a real request, use the payload format your Process expects. The CLI copies your bytes unchanged. `--plugin` only sets a label. For example, a Spore blindbox app can use [`@ckb-cid/payload-blindbox`](packages/payload-blindbox/README.md) to prepare the bytes.
 
-Lock args layout (CID v0.1):
+## Choose a Process on testnet
 
-```text
-process_type_hash[32] || molecule(CidEntry { version, user_lock, payload })
-```
+If a Process operator has given you a **state ID** and a valid payload, you can [send an Intention](#send-and-track-an-intention) directly. To run your own Process, [build it](#build-a-process) and create its first state cell.
 
-`process_type_hash` is the **Process state cell TYPE_ID script hash**. Payload bytes are **opaque** to CID core and provided via `--payload-hex`.
+The state ID connects the user, contract, and sequencer. Each instance has its own state cell, even when several instances share the same code.
 
-Example with generic payload:
+| Value | What it identifies | Where to use it |
+| --- | --- | --- |
+| State cell `TYPE_ID` script hash | A particular Process instance | `processTypeHash`, `--process-type-hash`, and `sequencer register --state-type-id` |
+| Code cell `TYPE_ID` script hash | The deployed Process executable | Deployment records and code migrations |
+| `cidLock.codeHash` | The CID lock that guards Intention cells | CLI configuration for the chosen network |
+
+Use [examples/config.yaml](examples/config.yaml) as a starting point. The CLI looks for `--config <path>`, then `CID_CONFIG`, then `~/.cid/config.yaml`. With no file it defaults to testnet. If you set `cidLockDep`, check that it points to the live CID code cell after any migration.
 
 ```bash
-pnpm build
-cid intention encode \
-  --process-type-hash 0x1234... \
-  --user-lock ./user-lock.json \
-  --payload-hex 0xabcd... \
-  --json
-```
-
-`--output lock-args` (default) prints hex lock args. `--output unsigned-tx` prints a JSON skeleton suitable for a wallet to fund/sign.
-
-**Plugin payloads:** To use a specific Process payload format (e.g., Spore blindbox), encode the payload separately using the appropriate library (such as `@ckb-cid/payload-blindbox`), then pass the encoded bytes via `--payload-hex`.
-
-## Intention send (testnet only)
-
-Creates a **normal user-signed CKB transaction** with a CID-locked pure-CKB empty-data Intention output, then broadcasts via RPC.
-
-- Refuses `--network mainnet` / `config.network: mainnet`.
-- Reads the signing key **only** from `CID_INTENTION_PRIVKEY` (32-byte hex). Never as a CLI flag. Never printed.
-- Requires a funded secp256k1 address on testnet and an RPC that supports indexer `get_cells`.
-- Do **not** run against public RPCs in CI with real keys; mock or skip live broadcast tests.
-
-```bash
-export CID_INTENTION_PRIVKEY=0x…   # never commit
-cid --config ~/.cid/config.yaml intention send \
-  --process-type-hash 0x1234... \
-  --payload-hex 0xabcd...
-```
-
-The sequencer / backend remains **keyless**. This CLI never asks a daemon to hold user keys.
-
-## Intention status
-
-```bash
-cid intention status 0x<tx_hash>
-cid intention status 0x<tx_hash>#0
-```
-
-Best-effort: reports whether the Intention output is pending, live, or spent (digest vs refund/timeout needs the spending tx and is not fully resolved without a sequencer).
-
-## Process new (scaffold)
-
-```bash
-cid process new my-process
-cid process new my-process --dir ./path/to/my-process
-cid --json process new my-process
-```
-
-Creates a **generic** CID Process Cargo workspace based on the dispatcher example
-(`cid_process_example` + policy crate), including `AGENTS.md` (SSRI interface,
-on-chain verify expectations, build/test). Scaffolded SSRI methods are
-`Process.new_context` / `batch` / `handle` / `assemble` / `init_state` with
-serde_molecule codecs (`handle` replaces the former `filter`). Intention payload
-remains opaque `--payload-hex` — the scaffold does **not** add a payload encoder.
-
-**Overwrite policy:** creates `./<name>` (or `--dir`) if missing; allows an
-existing **empty** directory; **refuses** a non-empty target so local work is
-not clobbered.
-
-### process init / build / deploy / migrate / list
-
-```bash
-cid process init                  # confirm item-by-item (git, AGENTS.md, missing files)
-cid --json process init           # non-interactive: default name, apply every item
-cid process build                 # make -C contracts/<crate> build for every Makefile
-cid process deploy --contract demo_process --tag v0.1.0
-cid process migrate --contract demo_process --from-tag v0.1.0 --to-tag v0.1.1
-cid process list                  # reads deployment/<network>/<contract>.json
-```
-
-- **init** never overwrites existing files. If `ssri.rs` already exists without `Process.init_state`, it errors. Interactive asks for the project name. When the directory already has a Process scaffold (`Cargo.toml` / `contracts/`), that identity is reused so a second crate is not created from the directory name. `--json` / non-TTY uses the existing or directory default and applies every item.
-- **build** auto-runs `make prepare` if `riscv64imac-unknown-none-elf` is missing, continues after a crate failure, and exits non-zero if any crate failed.
-- **deploy / migrate** are live on-chain via locally installed [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar). `ckb-cli` signs (no env private key). Type ID is the default. Network is **testnet** unless `--network mainnet` is explicit. Missing artifacts error (`cid process build`); missing `ckb-cinnabar` prints the install command (non-interactive does not install). `--from-tag` and `--to-tag` are required for migrate; type-id mode default `keep`.
-- **list** reads `deployment/` itself (does not shell out to `ckb-cinnabar list`). Default: every network, including consumed records.
-
-## Process state cells
-
-```bash
-cid process state create --contract demo_process --tag v0.1.0
-cid process state show
-cid process state show 0x<process-type-id>
-```
-
-Creates a Process state cell on-chain (testnet unless `--network mainnet`). Official `ckb-cli tx sign-inputs` signs the standard payer inputs. CID verifies the signature and submits the transaction through the same CKB RPC, which supports the custom Process lock. CID records the state OutPoint only if the returned hash matches its locally computed raw transaction hash. If submission is unconfirmed, check that hash on the configured network before retrying. The selected deployment must have live code whose TYPE_ID matches the deployment record; a mismatched local build is rejected. `instance_salt` is generated when omitted. Initial data is the output of embedded CKB-VM `Process.init_state`; occupied capacity includes the init data and state TYPE_ID.
-
-Identity is the state cell **TYPE_ID** (script hash). `process state show` looks up by Type ID on chain (lock, type, and data) even when the identity is not in the local store; a stored identity uses its stored network unless `--network` is passed. The CLI writes identities under the real ckb-cli home **`~/.ckb-cli`** (hyphen; override `CKB_CLI_HOME`), in `cid/state-type-ids.json`. There is no second `_` store.
-
-## Sequencer (official keyless daemon)
-
-The binary is **`cid-backend-daemon`** from [CKBCID/ckb-cid-backend-server](https://github.com/CKBCID/ckb-cid-backend-server). Install:
-
-```bash
-cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --bin cid-backend-daemon
-```
-
-```bash
-cid sequencer start       # foreground; records pid under ~/.ckb-cli/cid/sequencer.pid (does not pass CLI YAML CID_CONFIG)
-cid sequencer status      # local /healthz + recorded pid
-cid sequencer stop        # only a daemon this CLI started
-cid sequencer register    # POST /v1/processes (one stored Type ID auto; many require --state-type-id)
-cid sequencer unregister
-```
-
-Default registry is `http://127.0.0.1:9101`. Override with `--sequencer-url`. Missing daemon: ask to install; non-interactive errors.
-
-## Doctor
-
-```bash
-cid doctor
 cid doctor --json
 ```
 
-Checks config presence, package wiring, and RPC reachability. A running sequencer is **not** required for a partial pass.
+Inspect the individual checks for the RPC and config. An unreachable RPC can still produce exit code 0. You can run `doctor` without a sequencer. See [network selection](packages/cli/README.md#global-options) for how each command uses `--network`.
 
-## Tests
+## Build a Process
+
+Install Rust with `rustup`. You also need Make and a version of Clang that can target RISC-V (tested with Clang 16). The build prepares the `riscv64imac-unknown-none-elf` target if needed.
 
 ```bash
-pnpm install
+cid process new demo-process
+cd demo-process
+cargo test -p demo-process-policy
+cid process build
+```
+
+Edit the rules in `crates/demo-process-policy/` and the contract in `contracts/demo_process/`. The generated `AGENTS.md` describes the SSRI methods. The compiled contract is `build/release/demo_process`.
+
+> **Build note for CLI 0.1.7**
+>
+> If Rust reports `E0382` for a moved `inputs` value in `contracts/demo_process/src/ssri.rs`, change the first `.inputs(inputs.pack())` inside `let sized` to `.inputs(inputs.clone().pack())`. Leave the final packing call unchanged and rerun `cid process build`.
+
+`process new` requires a new or empty directory. In an existing project, use [`cid process init`](packages/cli/README.md#process-init) to add missing files. Running it without a TTY or with `--json` accepts all proposed changes.
+
+## Deploy and create a state cell
+
+**Both deployment and state creation broadcast transactions.** Install [`ckb-cinnabar`](https://github.com/ashuralyk/ckb-cinnabar) and [`ckb-cli`](https://github.com/nervosnetwork/ckb-cli/releases), and fund a testnet payer account in `ckb-cli`. State creation also uses the [embedded CKB-VM](packages/cli/native/SUPPORTED.md), shipped for Linux x64 and macOS arm64.
+
+From the Process directory, deploy the code with its default Type ID and inspect the local deployment record.
+
+```bash
+cid --network testnet process deploy --contract demo_process --tag v0.1.0
+cid process list --network-filter testnet
+```
+
+`list` reads local records, including spent cells. Wait until the deployment is confirmed on-chain. Keep the matching local build in place so the CLI can run `Process.init_state` to generate the initial state.
+
+```bash
+cid --network testnet process state create --contract demo_process --tag v0.1.0
+```
+
+Copy the **`type id`** value (`typeId` in JSON) from the result. The separate `type id args` field contains the script arguments. Once the state transaction confirms, run the following command and paste the hash at the prompt.
+
+```bash
+printf 'Process state ID > ' && read -r STATE_TYPE_ID &&
+cid process state show "$STATE_TYPE_ID"
+```
+
+The CLI stores identities in `~/.ckb-cli/cid/state-type-ids.json`. Set `CKB_CLI_HOME` to change the base directory. If submission is uncertain, check the transaction hash on testnet before retrying. For later code upgrades, [`cid process migrate`](packages/cli/README.md#process-migrate) keeps the code Type ID by default.
+
+## Run a sequencer
+
+Save the [backend configuration template](https://github.com/CKBCID/ckb-cid-backend-server/blob/main/examples/cid.network.toml.example) as `cid.toml` and fill in the testnet values. Use the CID lock **code cell's** Type ID arguments for `[cid_lock].type_id_args`. Its derived hash must match `cidLock.codeHash` in the CLI configuration.
+
+In a separate terminal with no signing keys in its environment, install the [keyless backend](https://github.com/CKBCID/ckb-cid-backend-server). Start it in the foreground from the directory containing `cid.toml`.
+
+```bash
+cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --bin cid-backend-daemon
+cid --network testnet sequencer start --daemon-config ./cid.toml
+```
+
+Back in the shell where you set `STATE_TYPE_ID`, check the daemon and register the locally stored Process.
+
+```bash
+cid sequencer status
+cid sequencer register --state-type-id "$STATE_TYPE_ID"
+```
+
+The registry defaults to `http://127.0.0.1:9101`. To use another registry, pass `--sequencer-url` to `register` or `unregister`. When finished, run `cid sequencer unregister --state-type-id "$STATE_TYPE_ID"` and `cid sequencer stop`. The stop command targets only the daemon started by this CLI.
+
+## Send and track an Intention
+
+**`intention send` signs and broadcasts a testnet-only transaction.** It creates a pure CKB Intention cell with empty data. The defaults are 600 CKB of capacity and a fee of 100,000 shannons. Allow enough CKB for change and use an RPC with indexer support (`get_cells`).
+
+1. Set `STATE_TYPE_ID` to the real Process state script hash and `PAYLOAD_HEX` to a valid, `0x`-prefixed payload for that Process. Discard the fictional inputs from the offline example.
+2. Supply a funded testnet account's 32-byte hex key through `CID_INTENTION_PRIVKEY` only for the sending process. Keep it out of command arguments, files, shell history, and the sequencer environment. The signer supplies the default refund lock.
+3. Capture the transaction hash and query its first output.
+
+```bash
+TX_HASH=$(cid --network testnet intention send \
+  --process-type-hash "$STATE_TYPE_ID" \
+  --payload-hex "$PAYLOAD_HEX") &&
+cid --network testnet --json intention status "${TX_HASH}#0"
+```
+
+Repeat the **status command alone** to refresh the result. `pending` means the transaction is awaiting confirmation. `live` means the cell is still unspent. `spent_unknown` means you need the spending transaction to distinguish settlement from a refund or timeout. The [status reference](packages/cli/README.md#intention-status) also covers output selection and other results.
+
+## Develop from source
+
+From the root of this repository, use pnpm 9.15.0 and the [Rust toolchain for the VM](packages/ssri-ckb-vm/rust-toolchain.toml).
+
+```bash
+pnpm install --frozen-lockfile
 pnpm build
+pnpm cid --help
 pnpm test
 ```
 
-Encoding tests assert lock-args / blindbox bytes against serde_molecule golden vectors (no live chain, no keys). Scaffold tests write under a temp directory only.
+The build compiles the native VM for the current host. To run commands with paths relative to the repository root, use `node packages/cli/bin/cid.js` after building.
 
-## Command surface
+| Package | Responsibility |
+| --- | --- |
+| [`@ckb-cid/cli`](packages/cli/README.md) | The `cid` binary and full command reference |
+| [`@ckb-cid/ssri-ckb-vm`](packages/ssri-ckb-vm/) | Native host for `Process.init_state` |
+| [`@ckb-cid/intention`](packages/intention/README.md) | Molecule encoding for `CidArgs` and `CidEntry` |
+| [`@ckb-cid/intention-ccc`](packages/intention-ccc/README.md) | Browser and Node.js SDK for building and sending Intentions |
+| [`@ckb-cid/payload-blindbox`](packages/payload-blindbox/README.md) | Spore blindbox payload encoder |
 
-Implemented: `intention encode|send|status`, `process new|init|build|deploy|migrate|list|state`, `sequencer start|status|stop|register|unregister`, `doctor`, `help`.
-
-Out of scope: state topup, Cinnabar consume, mainnet `intention send`. The sequencer remains **keyless**.
-
-## Protocol assumptions
-
-- Encoding matches [CKBCID/ckb-common-intention-dispatcher](https://github.com/CKBCID/ckb-common-intention-dispatcher) `protocol/` (`serde_molecule` tables, `CID_VERSION = 0`).
-- Payload bytes are opaque to the CLI core. Process-specific payload formats are handled by separate libraries (e.g., `@ckb-cid/payload-blindbox` for Spore blindbox).
-- Built-in TYPE_ID code hash is 25 zero bytes + ASCII `TYPE_ID` (no trailing NUL).
-- Default testnet `cidLock.codeHash` is the published CID v0.1.4 Type ID from the dispatcher deployment record; refresh `cidLockDep` after migrates.
+See [PUBLISHING.md](PUBLISHING.md) for release instructions.

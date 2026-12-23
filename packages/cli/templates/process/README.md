@@ -57,9 +57,15 @@ created `Cargo.lock`, use `make check CARGO_ARGS=--locked` to keep it unchanged.
      --payer-address "$PAYER_ADDRESS"
    ```
 
-4. After confirmation, run `cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0` to mint the state cell
-   (`Process.init_state` supplies initial data). Point `processTypeHash` /
-   `--process-type-hash` at the printed state TYPE_ID script hash. State creation
-   automatically selects its own payer from `ckb-cli account list`.
+4. After confirmation, mint the state cell (`Process.init_state` supplies initial
+   data). `--payer-address` is required and can reuse the deployment payer:
+
+   ```bash
+   cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0 \
+     --payer-address "$PAYER_ADDRESS"
+   ```
+
+   Point `processTypeHash` / `--process-type-hash` at the printed state TYPE_ID
+   script hash.
 
 See **AGENTS.md** for the Process SSRI interface and on-chain verification expectations.

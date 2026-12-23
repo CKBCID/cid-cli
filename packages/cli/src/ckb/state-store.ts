@@ -15,6 +15,8 @@ export interface StoredStateTypeId {
   codeTypeId?: string | null;
   codeTypeIdArgs?: string | null;
   outPoint?: { txHash: string; index: number };
+  /** Optional funding/signing account. Older store entries omit this field. */
+  payer?: string;
   createdAt: string;
 }
 

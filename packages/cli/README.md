@@ -279,18 +279,25 @@ Reads `deployment/<network>/<contract>.json` in the current directory, including
 
 Create a Process state cell on-chain. Identity is the state cell **TYPE_ID** (script hash).
 
-State creation selects a payer independently of the deployment addresses. It uses the first account in `ckb-cli account list` whose private-key flag is true or absent. If every account reports false, it falls back to the first entry. Check that the selected account can sign and has enough capacity.
+Choose a funded `ckb-cli` account for each state cell. **`--payer-address` is required**, including when you have only one account. The payer can differ from the deployment payer or contract owner. Update older scripts to pass it explicitly.
 
 ```bash
-cid process state create --contract my_process --tag v0.1.0
-cid process state create --contract my_process --tag v0.1.0 --instance-salt 0x…
+ckb-cli account list
+printf 'Payer testnet address > ' && read -r PAYER_ADDRESS &&
+cid process state create --contract my_process --tag v0.1.0 \
+  --payer-address "$PAYER_ADDRESS"
+cid process state create --contract my_process --tag v0.1.0 \
+  --payer-address "$PAYER_ADDRESS" --instance-salt 0x…
 ```
 
 | Option | Role |
 | --- | --- |
 | `--contract <name>` | Deployed contract name. Required. |
 | `--tag <tag>` | Deployment tag. Required. |
+| `--payer-address <address>` | Required. The account that signs with `ckb-cli` and pays the state cell capacity and transaction fee. |
 | `--instance-salt <hex>` | Instance salt. Generated when omitted. |
+
+Use testnet addresses (`ckt1…`) by default. For mainnet, pass `--network mainnet` and use mainnet addresses (`ckb1…`). The payer must be a standard secp256k1-blake160 lock that can sign through `ckb-cli` in `~/.ckb-cli` or the directory set by `CKB_CLI_HOME`. With `cid --json`, state creation reports the selected address in `payer`.
 
 Initial data is the stdout of embedded CKB-VM `Process.init_state` (stdin is the instance salt, stdout is state cell data only). This needs the native library for your platform (see [Supported platforms](#supported-platforms)).
 

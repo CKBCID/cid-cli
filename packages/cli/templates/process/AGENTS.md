@@ -60,8 +60,9 @@ the sequencer can pass stdout through unchanged.
 - **stdin:** `instance_salt` (opaque bytes; may be empty)
 - **stdout:** initial Process **state cell data only** (no lock/type)
 - **Default:** empty data. Replace this when the Process needs a non-empty
-  initial state. `cid process state create` runs this method in an embedded CKB-VM
-  and writes the returned bytes as the state cell's data.
+  initial state. `cid process state create --payer-address <address>` runs this
+  method in an embedded CKB-VM and writes the returned bytes as the state cell's
+  data. `--payer-address` is required.
 
 ### `Process.new_context`
 

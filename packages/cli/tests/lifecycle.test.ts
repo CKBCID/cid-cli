@@ -6,7 +6,7 @@ import { buildProgram } from "../src/index.js";
 import { setSpawnFn, setForegroundFn } from "../src/tools.js";
 import { setInteractiveOverride } from "../src/io.js";
 import { setCinnabarFn } from "../src/ckb/cinnabar.js";
-import { setCkbCliAddressFn, setCkbCliSignFn } from "../src/ckb/ckb-cli.js";
+import { setCkbCliSignFn } from "../src/ckb/ckb-cli.js";
 import { setSsriRunner } from "../src/ckb/ssri-vm.js";
 import { appendStateTypeId, loadStateTypeIdStore } from "../src/ckb/state-store.js";
 import { writePidFile, readPidFile } from "../src/sequencer/daemon.js";
@@ -70,7 +70,6 @@ afterEach(() => {
   setForegroundFn(undefined);
   setInteractiveOverride(undefined);
   setCinnabarFn(undefined);
-  setCkbCliAddressFn(undefined);
   setCkbCliSignFn(undefined);
   setSsriRunner(undefined);
   if (origCliHome === undefined) {
@@ -253,9 +252,6 @@ describe("cid process deploy / migrate", () => {
     fakeBin(dir, "ckb-cinnabar", cinnabarScript);
     process.chdir(dir);
     process.env.PATH = `${dir}:/usr/bin:/bin`;
-    setCkbCliAddressFn(() => {
-      throw new Error("deploy must not select a default account");
-    });
     return dir;
   }
 
@@ -432,6 +428,33 @@ echo "Transaction hash: 0x1234"
   });
 });
 
+describe("cid process state create payer", () => {
+  const payer = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygfhutwy";
+  const mainnetPayer = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg89hyyu";
+  const create = ["node", "cid", "process", "state", "create", "--contract", "demo", "--tag", "v0.1.0"];
+
+  it("requires --contract, --tag and --payer-address", async () => {
+    await expect(program().parseAsync(["node", "cid", "process", "state", "create"])).rejects.toThrow(
+      /required option|--contract|--tag|--payer-address/i,
+    );
+    await expect(
+      program().parseAsync(["node", "cid", "process", "state", "create", "--contract", "demo", "--tag", "v0.1.0"]),
+    ).rejects.toThrow(/--payer-address/);
+  });
+
+  it.each([
+    { flags: ["--payer-address", "  "], error: /--payer-address.*testnet/ },
+    { flags: ["--payer-address", "ckt1bad"], error: /--payer-address.*testnet/ },
+    { flags: ["--payer-address", mainnetPayer], error: /--payer-address.*testnet/ },
+    { flags: ["--network", "mainnet", "--payer-address", payer], error: /--payer-address.*mainnet/ },
+  ])("rejects invalid state-create payer inputs: $flags", async ({ flags, error }) => {
+    setSpawnFn(() => {
+      throw new Error("unexpected tool invocation");
+    });
+    await expect(program().parseAsync([...create, ...flags])).rejects.toThrow(error);
+  });
+});
+
 describe("cid process list", () => {
   it("reads deployment/<network>/<contract>.json including consumed records", async () => {
     const dir = tempDir();
@@ -582,6 +605,29 @@ describe("ckb-cli home and state store", () => {
     const store = loadStateTypeIdStore();
     expect(store.entries).toHaveLength(1);
     expect(readFileSync(join(home, "cid", "state-type-ids.json"), "utf8")).toContain("typeId");
+  });
+
+  it("loads existing state entries that omit payer", () => {
+    const home = tempDir();
+    process.env.CKB_CLI_HOME = home;
+    mkdirSync(join(home, "cid"), { recursive: true });
+    writeFileSync(
+      join(home, "cid", "state-type-ids.json"),
+      JSON.stringify({
+        entries: [
+          {
+            typeId: `0x${"ab".repeat(32)}`,
+            typeIdArgs: `0x${"cd".repeat(32)}`,
+            network: "testnet",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    const store = loadStateTypeIdStore();
+    expect(store.entries).toHaveLength(1);
+    expect(store.entries[0]?.payer).toBeUndefined();
+    expect(store.entries[0]?.typeId).toBe(`0x${"ab".repeat(32)}`);
   });
 });
 

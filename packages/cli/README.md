@@ -11,12 +11,12 @@ Intention payload bytes are **opaque**. Pass them with `--payload-hex`. The CLI 
 Requires **Node.js 18** or newer.
 
 ```bash
-npm install -g @ckb-cid/cli@0.1.9
+npm install -g @ckb-cid/cli@0.1.10
 cid --version
 cid --help
 ```
 
-`cid --version` must print `0.1.9` (or newer). Use `cid process state create --help` to confirm required `--payer-address`, and `cid doctor` to confirm `ok  embedded_cinnabar:` for the shipped binary.
+`cid --version` must print `0.1.10` (or newer). Use `cid process state create --help` to confirm optional `--payer-address` (defaults to the deployed contract owner), and `cid doctor` to confirm `ok  embedded_cinnabar:` for the shipped binary.
 
 `cid --help` lists the top-level commands. `cid help <command>` (or `cid <command> --help`) lists that command's flags. Top-level options `--config`, `--network`, and `--json` are accepted before or after the subcommand.
 
@@ -281,22 +281,27 @@ Reads `deployment/<network>/<contract>.json` in the current directory, including
 
 Create a Process state cell on-chain. Identity is the state cell **TYPE_ID** (script hash).
 
-Choose a funded `ckb-cli` account for each state cell. **`--payer-address` is required**, including when you have only one account. The payer can differ from the deployment payer or contract owner. Update older scripts to pass it explicitly.
+`--payer-address` is optional. When omitted, state creation pays from the deployed contract's `contract_owner_address`. If that field is missing or empty, pass `--payer-address <address>`. The payer can differ from the deployment payer or contract owner.
+
+```bash
+cid process state create --contract my_process --tag v0.1.0
+cid process state create --contract my_process --tag v0.1.0 --instance-salt 0x…
+```
+
+To pay from a different account:
 
 ```bash
 ckb-cli account list
 printf 'Payer testnet address > ' && read -r PAYER_ADDRESS &&
 cid process state create --contract my_process --tag v0.1.0 \
   --payer-address "$PAYER_ADDRESS"
-cid process state create --contract my_process --tag v0.1.0 \
-  --payer-address "$PAYER_ADDRESS" --instance-salt 0x…
 ```
 
 | Option | Role |
 | --- | --- |
 | `--contract <name>` | Deployed contract name. Required. |
 | `--tag <tag>` | Deployment tag. Required. |
-| `--payer-address <address>` | Required. The account that signs with `ckb-cli` and pays the state cell capacity and transaction fee. |
+| `--payer-address <address>` | Optional. The account that signs with `ckb-cli` and pays the state cell capacity and transaction fee. Defaults to the deployment record's `contract_owner_address`. |
 | `--instance-salt <hex>` | Instance salt. Generated when omitted. |
 
 Use testnet addresses (`ckt1…`) by default. For mainnet, pass `--network mainnet` and use mainnet addresses (`ckb1…`). The payer must be a standard secp256k1-blake160 lock that can sign through `ckb-cli` in `~/.ckb-cli` or the directory set by `CKB_CLI_HOME`. With `cid --json`, state creation reports the selected address in `payer`.

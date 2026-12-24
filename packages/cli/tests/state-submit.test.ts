@@ -18,10 +18,18 @@ import { buildProgram } from "../src/index.js";
 
 const h = (byte: string, count = 32) => "0x" + byte.repeat(count);
 const fixtureKey = h("29");
+const ownerKey = h("2a");
 const config = predefined.AGGRON4;
 const secp = config.SCRIPTS.SECP256K1_BLAKE160!;
 const lock: Script = { codeHash: secp.CODE_HASH, hashType: secp.HASH_TYPE, args: key.privateKeyToBlake160(fixtureKey) };
+const ownerLock: Script = { codeHash: secp.CODE_HASH, hashType: secp.HASH_TYPE, args: key.privateKeyToBlake160(ownerKey) };
 const address = encodeToAddress(lock, { config });
+const ownerAddress = encodeToAddress(ownerLock, { config });
+const mainnetOwnerAddress = encodeToAddress(ownerLock, { config: predefined.LINA });
+const nonSecpAddress = encodeToAddress(
+  { codeHash: h("11"), hashType: "type", args: "0x" },
+  { config },
+);
 const codeType = typeIdScript(h("81"));
 const codeId = utils.computeScriptHash(codeType);
 const codeOutpoint = { tx_hash: h("12"), index: "0x0" };
@@ -80,17 +88,26 @@ function captureStdout(): { restore: () => string } {
 }
 
 type Mode = "ok" | "wrong-hash" | "lost-reply" | "wrong-code" | "wrong-signature" | "unknown-code";
-function fixture(mode: Mode) {
-  const cwd = mkdtempSync(join(tmpdir(), "cid-state-submit-"));
-  temp.push(cwd);
-  process.env.CKB_CLI_HOME = join(cwd, "home");
+type FixtureOpts = {
+  liveLock?: Script;
+  emptyFunding?: boolean;
+};
+function writeDeploymentRecord(cwd: string, extra: Record<string, unknown> = {}): void {
   const directory = join(cwd, "deployment", "testnet");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "demo.json"), JSON.stringify([{
     name: "demo", version: "v1", tx_hash: codeOutpoint.tx_hash,
     out_index: 0, type_id: codeId, type_id_args: codeType.args,
     data_hash: utils.ckbHash(guest),
+    ...extra,
   }]));
+}
+
+function fixture(mode: Mode, recordExtra: Record<string, unknown> = {}, opts: FixtureOpts = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), "cid-state-submit-"));
+  temp.push(cwd);
+  process.env.CKB_CLI_HOME = join(cwd, "home");
+  writeDeploymentRecord(cwd, recordExtra);
 
   const calls: string[] = [];
   let signerCalls = 0;
@@ -145,7 +162,10 @@ function fixture(mode: Mode) {
       return Response.json({ result: {
         status: mode === "unknown-code" ? "unknown" : "live",
         cell: {
-          output: { type: scriptToRpc(mode === "wrong-code" ? typeIdScript(h("82")) : codeType) },
+          output: {
+            lock: scriptToRpc(opts.liveLock ?? lock),
+            type: scriptToRpc(mode === "wrong-code" ? typeIdScript(h("82")) : codeType),
+          },
           data: { content: bytesToHex(guest), hash: utils.ckbHash(guest) },
         },
       } });
@@ -153,6 +173,9 @@ function fixture(mode: Mode) {
     if (method === "get_cells") {
       collectedLock = params[0]?.script;
       expect(params[0]?.script).toEqual(scriptToRpc(lock));
+      if (opts.emptyFunding) {
+        return Response.json({ result: { objects: [] } });
+      }
       return Response.json({ result: { objects: cells.map((cell) => ({
         out_point: { tx_hash: cell.outPoint!.txHash, index: cell.outPoint!.index },
         output: { capacity: cell.cellOutput.capacity, lock: scriptToRpc(lock), type: null },
@@ -298,5 +321,227 @@ describe("cid process state create reports the selected payer", () => {
       payer: address,
     });
     expect(f.signedFromAccount()).toBe(address);
+  });
+});
+
+describe("state create defaults --payer-address to contract_owner_address", () => {
+  function setupCli(mode: Mode, recordExtra: Record<string, unknown> = {}, opts: FixtureOpts = {}) {
+    const f = fixture(mode, recordExtra, opts);
+    const bin = join(f.cwd, "bin");
+    mkdirSync(bin, { recursive: true });
+    const cli = join(bin, "ckb-cli");
+    writeFileSync(cli, "#!/bin/sh\nexit 0\n");
+    chmodSync(cli, 0o755);
+    process.env.PATH = `${bin}:${originalPath ?? ""}`;
+    process.chdir(f.cwd);
+    const configPath = join(f.cwd, "cid.yaml");
+    writeFileSync(configPath, `network: testnet\nrpcUrl: ${endpoint}\n`);
+    process.env.CID_CONFIG = configPath;
+    return f;
+  }
+
+  it("succeeds without --payer-address using record.contract_owner_address", async () => {
+    const f = setupCli("ok", { contract_owner_address: address, payer_address: ownerAddress });
+    const cap = captureStdout();
+    let stdout: string;
+    try {
+      await program().parseAsync([
+        "node", "cid", "process", "state", "create",
+        "--contract", "demo", "--tag", "v1",
+        "--instance-salt", h("ab", 16),
+      ]);
+    } finally {
+      stdout = cap.restore();
+    }
+    expect(stdout).toContain(`payer:        ${address}`);
+    expect(f.signedFromAccount()).toBe(address);
+    expect(f.collectedLock()).toEqual(scriptToRpc(lock));
+    expect(f.signedChangeLock()).toEqual(lock);
+    expect(JSON.parse(readFileSync(f.store, "utf8")).entries[0].payer).toBe(address);
+  });
+
+  it("reports the defaulted owner as payer in --json output", async () => {
+    const f = setupCli("ok", { contract_owner_address: address });
+    const cap = captureStdout();
+    let stdout: string;
+    try {
+      await program().parseAsync([
+        "node", "cid", "--json", "process", "state", "create",
+        "--contract", "demo", "--tag", "v1",
+        "--instance-salt", h("ab", 16),
+      ]);
+    } finally {
+      stdout = cap.restore();
+    }
+    expect(JSON.parse(stdout)).toMatchObject({
+      ok: true,
+      command: "state create",
+      payer: address,
+    });
+    expect(f.signedFromAccount()).toBe(address);
+    expect(f.signedChangeLock()).toEqual(lock);
+  });
+
+  it("lets an explicit --payer-address override record.contract_owner_address", async () => {
+    const f = setupCli("ok", { contract_owner_address: ownerAddress });
+    const cap = captureStdout();
+    try {
+      await program().parseAsync([
+        "node", "cid", "process", "state", "create",
+        "--contract", "demo", "--tag", "v1",
+        "--payer-address", address,
+        "--instance-salt", h("ab", 16),
+      ]);
+    } finally {
+      cap.restore();
+    }
+    expect(f.signedFromAccount()).toBe(address);
+    expect(f.collectedLock()).toEqual(scriptToRpc(lock));
+    expect(JSON.parse(readFileSync(f.store, "utf8")).entries[0].payer).toBe(address);
+  });
+
+  it("fails clearly when --payer-address is omitted and contract_owner_address is missing", async () => {
+    const f = setupCli("ok", { payer_address: address });
+    await expect(program().parseAsync([
+      "node", "cid", "process", "state", "create",
+      "--contract", "demo", "--tag", "v1",
+    ])).rejects.toThrow(
+      /no --payer-address was provided and the deployment record for demo@v1 has no contract_owner_address; pass --payer-address <address>/,
+    );
+    expect(f.calls).toEqual([]);
+    expect(f.signerCalls()).toBe(0);
+  });
+
+  it.each(["", "   "])("fails clearly when omitted --payer-address and contract_owner_address is %j", async (owner) => {
+    const f = setupCli("ok", { contract_owner_address: owner, payer_address: address });
+    await expect(program().parseAsync([
+      "node", "cid", "process", "state", "create",
+      "--contract", "demo", "--tag", "v1",
+    ])).rejects.toThrow(
+      /no --payer-address was provided and the deployment record for demo@v1 has no contract_owner_address; pass --payer-address <address>/,
+    );
+    expect(f.calls).toEqual([]);
+    expect(f.signerCalls()).toBe(0);
+  });
+
+  it.each([
+    {
+      owner: "ckt1bad",
+      error: /deployment record for demo@v1 contract_owner_address must be a valid testnet address.*--payer-address/,
+    },
+    {
+      owner: mainnetOwnerAddress,
+      error: /deployment record for demo@v1 contract_owner_address must be a valid testnet address.*--payer-address/,
+    },
+    {
+      owner: nonSecpAddress,
+      error: /contract_owner_address is not a standard secp256k1-blake160 address.*--payer-address/,
+    },
+  ])("rejects unusable defaulted contract_owner_address $owner", async ({ owner, error }) => {
+    const f = setupCli("ok", { contract_owner_address: owner });
+    await expect(program().parseAsync([
+      "node", "cid", "process", "state", "create",
+      "--contract", "demo", "--tag", "v1",
+    ])).rejects.toThrow(error);
+    expect(f.calls).toEqual([]);
+    expect(f.signerCalls()).toBe(0);
+  });
+
+  it("defaults createProcessState to contract_owner_address when payerAddress is omitted", async () => {
+    const f = fixture("ok", { contract_owner_address: `  ${address}  ` });
+    const result = await createProcessState({
+      contract: "demo", tag: "v1", network: "testnet", cwd: f.cwd, rpcUrl: endpoint, instanceSalt: h("ab", 16),
+      config: { network: "testnet", rpcUrl: endpoint, cidLock: DEFAULT_TESTNET_CID_LOCK },
+    });
+    expect(result.payer).toBe(address);
+    expect(f.signedFromAccount()).toBe(address);
+    expect(f.signedChangeLock()).toEqual(lock);
+  });
+
+  it("reports missing deployment records before checking ckb-cli when --payer-address is omitted", async () => {
+    const f = fixture("ok", { contract_owner_address: address });
+    rmSync(join(f.cwd, "deployment", "testnet", "demo.json"));
+    const emptyBin = join(f.cwd, "empty-bin");
+    mkdirSync(emptyBin, { recursive: true });
+    process.env.PATH = emptyBin;
+    process.chdir(f.cwd);
+    const configPath = join(f.cwd, "cid.yaml");
+    writeFileSync(configPath, `network: testnet\nrpcUrl: ${endpoint}\n`);
+    process.env.CID_CONFIG = configPath;
+    await expect(program().parseAsync([
+      "node", "cid", "process", "state", "create",
+      "--contract", "demo", "--tag", "v1",
+    ])).rejects.toThrow(/no deployment record for demo tag v1 on testnet/);
+    expect(f.calls).toEqual([]);
+    expect(f.signerCalls()).toBe(0);
+  });
+
+  it("reports consumed deployment records before checking ckb-cli when --payer-address is omitted", async () => {
+    const f = fixture("ok", { operation: "consume", contract_owner_address: address });
+    const emptyBin = join(f.cwd, "empty-bin");
+    mkdirSync(emptyBin, { recursive: true });
+    process.env.PATH = emptyBin;
+    process.chdir(f.cwd);
+    const configPath = join(f.cwd, "cid.yaml");
+    writeFileSync(configPath, `network: testnet\nrpcUrl: ${endpoint}\n`);
+    process.env.CID_CONFIG = configPath;
+    await expect(program().parseAsync([
+      "node", "cid", "process", "state", "create",
+      "--contract", "demo", "--tag", "v1",
+    ])).rejects.toThrow(/deployment demo@v1 was consumed/);
+    expect(f.calls).toEqual([]);
+    expect(f.signerCalls()).toBe(0);
+  });
+
+  it("fails when defaulted contract_owner_address disagrees with the live code cell lock", async () => {
+    const f = setupCli("ok", { contract_owner_address: address }, { liveLock: ownerLock });
+    await expect(program().parseAsync([
+      "node", "cid", "process", "state", "create",
+      "--contract", "demo", "--tag", "v1",
+    ])).rejects.toThrow(
+      /deployment record for demo@v1 contract_owner_address does not match the live on-chain code cell lock.*--payer-address.*deployment record/,
+    );
+    expect(f.calls).toEqual(["get_live_cell"]);
+    expect(f.signerCalls()).toBe(0);
+  });
+
+  it("lets explicit --payer-address succeed even when it differs from the live code cell lock", async () => {
+    const f = fixture("ok", { contract_owner_address: ownerAddress }, { liveLock: ownerLock });
+    const bin = join(f.cwd, "bin");
+    mkdirSync(bin, { recursive: true });
+    const cli = join(bin, "ckb-cli");
+    writeFileSync(cli, "#!/bin/sh\nexit 0\n");
+    chmodSync(cli, 0o755);
+    process.env.PATH = `${bin}:${originalPath ?? ""}`;
+    process.chdir(f.cwd);
+    const configPath = join(f.cwd, "cid.yaml");
+    writeFileSync(configPath, `network: testnet\nrpcUrl: ${endpoint}\n`);
+    process.env.CID_CONFIG = configPath;
+    const cap = captureStdout();
+    try {
+      await program().parseAsync([
+        "node", "cid", "process", "state", "create",
+        "--contract", "demo", "--tag", "v1",
+        "--payer-address", address,
+        "--instance-salt", h("ab", 16),
+      ]);
+    } finally {
+      cap.restore();
+    }
+    expect(f.signedFromAccount()).toBe(address);
+    expect(f.collectedLock()).toEqual(scriptToRpc(lock));
+    expect(f.signedChangeLock()).toEqual(lock);
+  });
+
+  it("names contract_owner_address when the default path collects no funding inputs", async () => {
+    const f = fixture("ok", { contract_owner_address: address }, { emptyFunding: true });
+    await expect(createProcessState({
+      contract: "demo", tag: "v1", network: "testnet", cwd: f.cwd, rpcUrl: endpoint, instanceSalt: h("ab", 16),
+      config: { network: "testnet", rpcUrl: endpoint, cidLock: DEFAULT_TESTNET_CID_LOCK },
+    })).rejects.toThrow(
+      new RegExp(`no funding inputs collected from contract_owner_address ${address} \\(override with --payer-address\\)`),
+    );
+    expect(f.calls).toEqual(["get_live_cell", "get_cells"]);
+    expect(f.signerCalls()).toBe(0);
   });
 });

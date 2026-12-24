@@ -39,15 +39,19 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
     )
     .requiredOption("--contract <name>", "deployed contract name")
     .requiredOption("--tag <tag>", "deployment tag")
-    .requiredOption("--payer-address <address>", "required ckb-cli account that funds and signs state creation")
+    .option(
+      "--payer-address <address>",
+      "optional ckb-cli account that funds and signs state creation (defaults to the deployed contract's contract_owner_address)",
+    )
     .option("--instance-salt <hex>", "instance salt (generated if omitted)")
-    .action(async (opts: { contract: string; tag: string; payerAddress: string; instanceSalt?: string }) => {
+    .action(async (opts: { contract: string; tag: string; payerAddress?: string; instanceSalt?: string }) => {
       const globals = getGlobals();
       const network = explicitOrDefaultNetwork(globals);
-      const payer = networkAddress(opts.payerAddress, "--payer-address", network);
+      const payer = opts.payerAddress === undefined
+        ? undefined
+        : networkAddress(opts.payerAddress, "--payer-address", network);
       const { config } = loadConfig({ ...globals, network });
       const rpcUrl = config.rpcUrl || defaultRpcUrl(network);
-      await ensureCkbCli(globals);
       const result = await createProcessState({
         contract: opts.contract,
         tag: opts.tag,
@@ -57,10 +61,11 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         config,
         cwd: process.cwd(),
         rpcUrl,
+        beforeSign: () => ensureCkbCli(globals),
       });
       const human = [
         `Submitted Process state transaction on ${network}`,
-        `  payer:        ${payer}`,
+        `  payer:        ${result.payer}`,
         `  tx:           ${result.txHash}`,
         `  out point:    ${result.outPoint.txHash}#${result.outPoint.index}`,
         `  type id:      ${result.typeId}`,

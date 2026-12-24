@@ -102,9 +102,12 @@ describe("cid help surface", () => {
     expect(out).toMatch(/embedded ckb-cinnabar/i);
   });
 
-  it("explains the required payer for state create", () => {
+  it("explains the optional payer for state create defaulting to the contract owner", () => {
     const out = helpText(["process", "state", "create", "--help"]).replace(/\s+/g, " ");
-    expect(out).toMatch(/--payer-address <address>.*required/i);
+    expect(out).toMatch(/--payer-address <address>/i);
+    expect(out).toMatch(/optional/i);
+    expect(out).toMatch(/contract_owner_address/i);
+    expect(out).not.toMatch(/--payer-address <address>.*required/i);
   });
 
   it("lists intention subcommands", () => {

@@ -58,11 +58,11 @@ created `Cargo.lock`, use `make check CARGO_ARGS=--locked` to keep it unchanged.
    ```
 
 4. After confirmation, mint the state cell (`Process.init_state` supplies initial
-   data). `--payer-address` is required and can reuse the deployment payer:
+   data). `--payer-address` is optional and defaults to the deployed contract's
+   `contract_owner_address`. Pass a funded account to pay from a different payer:
 
    ```bash
-   cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0 \
-     --payer-address "$PAYER_ADDRESS"
+   cid process state create --contract {{CONTRACT_CRATE}} --tag v0.1.0
    ```
 
    Point `processTypeHash` / `--process-type-hash` at the printed state TYPE_ID

@@ -6,6 +6,7 @@ import { getConfig, predefined } from "@ckb-lumos/config-manager";
 import { parseAddress } from "@ckb-lumos/helpers";
 import { bytesToHex, hexToBytes } from "@ckb-cid/intention";
 import type { CidConfig, NetworkName } from "../config.js";
+import { networkAddress } from "../network-address.js";
 import { CliError } from "../util.js";
 import { CkbRpc, toHexUint } from "./rpc.js";
 import { collectSecpCells, occupiedCapacityShannons } from "./intention-tx.js";
@@ -27,11 +28,13 @@ export interface StateCreateInput {
   contract: string;
   tag: string;
   instanceSalt?: string;
-  payerAddress: string;
+  payerAddress?: string;
   network: NetworkName;
   config: CidConfig;
   cwd: string;
   rpcUrl: string;
+  /** Runs after deployment, payer, live-code, and funding checks, immediately before signing. */
+  beforeSign?: () => Promise<void>;
 }
 
 export interface StateCreateResult {
@@ -48,18 +51,18 @@ export interface StateCreateResult {
   codeTypeIdArgs?: string | null;
 }
 
-export async function createProcessState(input: StateCreateInput): Promise<StateCreateResult> {
-  ensureLumosConfig(input.network);
-  const payerAddress = input.payerAddress.trim();
-  const addressConfig = input.network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
-  let payerLock: Script;
+function parsePayerLock(payerAddress: string, network: NetworkName): Script {
+  const addressConfig = network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
   try {
-    payerLock = parseAddress(payerAddress, { config: addressConfig });
+    return parseAddress(payerAddress, { config: addressConfig });
   } catch {
     throw new CliError(
-      `--payer-address must be a valid ${input.network} address (${addressConfig.PREFIX}1…)`,
+      `--payer-address must be a valid ${network} address (${addressConfig.PREFIX}1…)`,
     );
   }
+}
+
+function requireSecpPayer(payerLock: Script, source: "flag" | "owner"): void {
   const secpPayer = getConfig().SCRIPTS.SECP256K1_BLAKE160;
   if (
     !secpPayer ||
@@ -67,8 +70,79 @@ export async function createProcessState(input: StateCreateInput): Promise<State
     payerLock.hashType !== secpPayer.HASH_TYPE ||
     !/^0x[0-9a-f]{40}$/i.test(payerLock.args)
   ) {
+    if (source === "owner") {
+      throw new CliError(
+        "deployment record contract_owner_address is not a standard secp256k1-blake160 address; pass --payer-address <address> to override",
+      );
+    }
     throw new CliError("state create requires a standard secp256k1-blake160 --payer-address");
   }
+}
+
+function resolveStateCreatePayer(
+  input: StateCreateInput,
+  record: DeploymentRecord,
+): { payerAddress: string; payerLock: Script; source: "flag" | "owner" } {
+  const explicit = input.payerAddress?.trim() ?? "";
+  if (explicit) {
+    const payerAddress = networkAddress(explicit, "--payer-address", input.network);
+    const payerLock = parsePayerLock(payerAddress, input.network);
+    requireSecpPayer(payerLock, "flag");
+    return { payerAddress, payerLock, source: "flag" };
+  }
+
+  const owner = record.contract_owner_address?.trim() ?? "";
+  if (!owner) {
+    throw new CliError(
+      `no --payer-address was provided and the deployment record for ${input.contract}@${input.tag} has no contract_owner_address; pass --payer-address <address>`,
+    );
+  }
+
+  const addressConfig = input.network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
+  let payerAddress: string;
+  try {
+    payerAddress = networkAddress(owner, "contract_owner_address", input.network);
+  } catch {
+    throw new CliError(
+      `deployment record for ${input.contract}@${input.tag} contract_owner_address must be a valid ${input.network} address (${addressConfig.PREFIX}1…); pass --payer-address <address> to override`,
+    );
+  }
+  let payerLock: Script;
+  try {
+    payerLock = parseAddress(payerAddress, { config: addressConfig });
+  } catch {
+    throw new CliError(
+      `deployment record for ${input.contract}@${input.tag} contract_owner_address must be a valid ${input.network} address (${addressConfig.PREFIX}1…); pass --payer-address <address> to override`,
+    );
+  }
+  requireSecpPayer(payerLock, "owner");
+  return { payerAddress, payerLock, source: "owner" };
+}
+
+function noFundingInputsMessage(source: "flag" | "owner", payerAddress: string): string {
+  if (source === "owner") {
+    return `no funding inputs collected from contract_owner_address ${payerAddress} (override with --payer-address)`;
+  }
+  return `no funding inputs collected from --payer-address ${payerAddress}`;
+}
+
+function rpcLockMatches(
+  expected: Script,
+  live: { code_hash?: unknown; hash_type?: unknown; args?: unknown } | null | undefined,
+): boolean {
+  return Boolean(
+    live &&
+      typeof live.code_hash === "string" &&
+      typeof live.hash_type === "string" &&
+      typeof live.args === "string" &&
+      live.code_hash.toLowerCase() === expected.codeHash.toLowerCase() &&
+      live.hash_type.toLowerCase() === expected.hashType.toLowerCase() &&
+      live.args.toLowerCase() === expected.args.toLowerCase(),
+  );
+}
+
+export async function createProcessState(input: StateCreateInput): Promise<StateCreateResult> {
+  ensureLumosConfig(input.network);
   const records = listDeploymentRecords(defaultDeploymentRoot(input.cwd), {
     network: input.network,
     contract: input.contract,
@@ -82,11 +156,18 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   if (record.operation === "consume") {
     throw new CliError(`deployment ${input.contract}@${input.tag} was consumed; pick a live tag`);
   }
+  const { payerAddress, payerLock, source } = resolveStateCreatePayer(input, record);
 
   const salt = input.instanceSalt ? saltBytes(input.instanceSalt) : new Uint8Array(randomBytes(16));
   const saltHex = bytesToHex(salt);
 
-  const elf = await loadProcessElf(input.cwd, input.contract, record, input.rpcUrl);
+  const elf = await loadProcessElf(
+    input.cwd,
+    input.contract,
+    record,
+    input.rpcUrl,
+    source === "owner" ? payerLock : undefined,
+  );
   const stateData = await executeProcessInitState(elf, salt);
   const dataHex = bytesToHex(stateData);
 
@@ -122,10 +203,21 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   const provisionalMin = occupiedCapacityShannons(processLock, dataHex, typeIdPlaceholder);
   const provisionalCap = provisionalMin + 10_0000_0000n;
   const need = provisionalCap + fee + changeDust;
-  const inputs = await collectSecpCells(rpc, payerLock, need);
+  let inputs;
+  try {
+    inputs = await collectSecpCells(rpc, payerLock, need);
+  } catch (err) {
+    if (
+      err instanceof CliError &&
+      /^insufficient pure-CKB capacity under lock \(have 0,/.test(err.message)
+    ) {
+      throw new CliError(noFundingInputsMessage(source, payerAddress));
+    }
+    throw err;
+  }
   const first = inputs[0];
   if (!first?.outPoint) {
-    throw new CliError(`no funding inputs collected from --payer-address ${payerAddress}`);
+    throw new CliError(noFundingInputsMessage(source, payerAddress));
   }
 
   const firstInput: Input = {
@@ -169,6 +261,10 @@ export async function createProcessState(input: StateCreateInput): Promise<State
     outputsData: [dataHex, "0x"],
     witnesses: inputs.map(() => "0x"),
   };
+
+  if (input.beforeSign) {
+    await input.beforeSign();
+  }
 
   const txHash = await signAndSendWithCkbCli({
     unsignedTx: unsigned,
@@ -225,6 +321,7 @@ export async function loadProcessElf(
   contract: string,
   record: DeploymentRecord,
   rpcUrl: string,
+  expectedOwnerLock?: Script,
 ): Promise<Uint8Array> {
   if (!hasDeploymentOutPoint(record)) {
     throw new CliError(
@@ -239,7 +336,10 @@ export async function loadProcessElf(
     true,
   );
   const cell = live.cell as {
-    output?: { type?: { code_hash?: unknown; hash_type?: unknown; args?: unknown } | null };
+    output?: {
+      lock?: { code_hash?: unknown; hash_type?: unknown; args?: unknown } | null;
+      type?: { code_hash?: unknown; hash_type?: unknown; args?: unknown } | null;
+    };
     data?: { content?: string; hash?: string };
   } | undefined;
   const content = cell?.data?.content;
@@ -262,6 +362,12 @@ export async function loadProcessElf(
   ) {
     throw new CliError(
       `live Process code at ${record.tx_hash}#${record.out_index} does not match the recorded deployment TYPE_ID for ${contract}@${record.version}`,
+    );
+  }
+  if (expectedOwnerLock && !rpcLockMatches(expectedOwnerLock, cell?.output?.lock)) {
+    throw new CliError(
+      `deployment record for ${contract}@${record.version} contract_owner_address does not match the live on-chain code cell lock; ` +
+        `pass --payer-address <address> or update the deployment record`,
     );
   }
 

@@ -11,10 +11,12 @@ Intention payload bytes are **opaque**. Pass them with `--payload-hex`. The CLI 
 Requires **Node.js 18** or newer.
 
 ```bash
-npm install -g @ckb-cid/cli
+npm install -g @ckb-cid/cli@0.1.9
 cid --version
 cid --help
 ```
+
+`cid --version` must print `0.1.9` (or newer). Use `cid process state create --help` to confirm required `--payer-address`, and `cid doctor` to confirm `ok  embedded_cinnabar:` for the shipped binary.
 
 `cid --help` lists the top-level commands. `cid help <command>` (or `cid <command> --help`) lists that command's flags. Top-level options `--config`, `--network`, and `--json` are accepted before or after the subcommand.
 

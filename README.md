@@ -16,16 +16,16 @@ Use `cid` to build and deploy a **Process** for [Common Intention Dispatch (CID)
 Start in **terminal A** with Node.js 22.19, npm, Git, Rust via [rustup](https://rustup.rs/), Make and a RISC-V capable Clang (tested with Clang 16). The commands below use CKB Testnet. You can develop and build locally without a wallet.
 
 ```bash
-npm install -g @ckb-cid/cli@0.1.9
+npm install -g @ckb-cid/cli@0.1.10
 cid --version
 cid process state create --help
 cid doctor
 ```
 
-Confirm `cid --version` prints `0.1.9` (or newer). `@ckb-cid/cli@0.1.8` was published before `process state create --payer-address` and the embedded `ckb-cinnabar` ship, and its `deploy --help` already listed `--payer-address`, so that check alone cannot tell 0.1.8 from 0.1.9. On a current release, `cid process state create --help` must list `--payer-address`, and `cid doctor` must report `ok  embedded_cinnabar:` with an embedded path (not a missing binary). Soft `!!` lines for a missing config file, unreachable RPC, or missing `ckb-cli` are fine at this step.
+Confirm `cid --version` prints `0.1.10` (or newer). `@ckb-cid/cli@0.1.8` was published before `process state create --payer-address` and the embedded `ckb-cinnabar` ship, and its `deploy --help` already listed `--payer-address`, so that check alone cannot tell 0.1.8 from 0.1.10. On a current release, `cid process state create --help` must list `--payer-address`, and `cid doctor` must report `ok  embedded_cinnabar:` with an embedded path (not a missing binary). Soft `!!` lines for a missing config file, unreachable RPC, or missing `ckb-cli` are fine at this step.
 
 <details>
-<summary>If the version is older than 0.1.9, use the CLI from this checkout</summary>
+<summary>If the version is older than 0.1.10, use the CLI from this checkout</summary>
 
 With pnpm 9, run these commands from the root of the [cid-cli repository](https://github.com/CKBCID/cid-cli). The shell function uses the local build from any directory in terminal A.
 

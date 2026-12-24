@@ -52,7 +52,6 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         : networkAddress(opts.payerAddress, "--payer-address", network);
       const { config } = loadConfig({ ...globals, network });
       const rpcUrl = config.rpcUrl || defaultRpcUrl(network);
-      await ensureCkbCli(globals);
       const result = await createProcessState({
         contract: opts.contract,
         tag: opts.tag,
@@ -62,6 +61,7 @@ export function registerStateCommands(parent: Command, getGlobals: () => GlobalO
         config,
         cwd: process.cwd(),
         rpcUrl,
+        beforeSign: () => ensureCkbCli(globals),
       });
       const human = [
         `Submitted Process state transaction on ${network}`,

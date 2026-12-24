@@ -6,6 +6,7 @@ import { getConfig, predefined } from "@ckb-lumos/config-manager";
 import { parseAddress } from "@ckb-lumos/helpers";
 import { bytesToHex, hexToBytes } from "@ckb-cid/intention";
 import type { CidConfig, NetworkName } from "../config.js";
+import { networkAddress } from "../network-address.js";
 import { CliError } from "../util.js";
 import { CkbRpc, toHexUint } from "./rpc.js";
 import { collectSecpCells, occupiedCapacityShannons } from "./intention-tx.js";
@@ -27,7 +28,7 @@ export interface StateCreateInput {
   contract: string;
   tag: string;
   instanceSalt?: string;
-  payerAddress: string;
+  payerAddress?: string;
   network: NetworkName;
   config: CidConfig;
   cwd: string;
@@ -48,18 +49,18 @@ export interface StateCreateResult {
   codeTypeIdArgs?: string | null;
 }
 
-export async function createProcessState(input: StateCreateInput): Promise<StateCreateResult> {
-  ensureLumosConfig(input.network);
-  const payerAddress = input.payerAddress.trim();
-  const addressConfig = input.network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
-  let payerLock: Script;
+function parsePayerLock(payerAddress: string, network: NetworkName): Script {
+  const addressConfig = network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
   try {
-    payerLock = parseAddress(payerAddress, { config: addressConfig });
+    return parseAddress(payerAddress, { config: addressConfig });
   } catch {
     throw new CliError(
-      `--payer-address must be a valid ${input.network} address (${addressConfig.PREFIX}1…)`,
+      `--payer-address must be a valid ${network} address (${addressConfig.PREFIX}1…)`,
     );
   }
+}
+
+function requireSecpPayer(payerLock: Script, source: "flag" | "owner"): void {
   const secpPayer = getConfig().SCRIPTS.SECP256K1_BLAKE160;
   if (
     !secpPayer ||
@@ -67,8 +68,57 @@ export async function createProcessState(input: StateCreateInput): Promise<State
     payerLock.hashType !== secpPayer.HASH_TYPE ||
     !/^0x[0-9a-f]{40}$/i.test(payerLock.args)
   ) {
+    if (source === "owner") {
+      throw new CliError(
+        "deployment record contract_owner_address is not a standard secp256k1-blake160 address; pass --payer-address <address> to override",
+      );
+    }
     throw new CliError("state create requires a standard secp256k1-blake160 --payer-address");
   }
+}
+
+function resolveStateCreatePayer(
+  input: StateCreateInput,
+  record: DeploymentRecord,
+): { payerAddress: string; payerLock: Script } {
+  const explicit = input.payerAddress?.trim() ?? "";
+  if (explicit) {
+    const payerAddress = networkAddress(explicit, "--payer-address", input.network);
+    const payerLock = parsePayerLock(payerAddress, input.network);
+    requireSecpPayer(payerLock, "flag");
+    return { payerAddress, payerLock };
+  }
+
+  const owner = record.contract_owner_address?.trim() ?? "";
+  if (!owner) {
+    throw new CliError(
+      `no --payer-address was provided and the deployment record for ${input.contract}@${input.tag} has no contract_owner_address; pass --payer-address <address>`,
+    );
+  }
+
+  const addressConfig = input.network === "mainnet" ? predefined.LINA : predefined.AGGRON4;
+  let payerAddress: string;
+  try {
+    payerAddress = networkAddress(owner, "contract_owner_address", input.network);
+  } catch {
+    throw new CliError(
+      `deployment record for ${input.contract}@${input.tag} contract_owner_address must be a valid ${input.network} address (${addressConfig.PREFIX}1…); pass --payer-address <address> to override`,
+    );
+  }
+  let payerLock: Script;
+  try {
+    payerLock = parseAddress(payerAddress, { config: addressConfig });
+  } catch {
+    throw new CliError(
+      `deployment record for ${input.contract}@${input.tag} contract_owner_address must be a valid ${input.network} address (${addressConfig.PREFIX}1…); pass --payer-address <address> to override`,
+    );
+  }
+  requireSecpPayer(payerLock, "owner");
+  return { payerAddress, payerLock };
+}
+
+export async function createProcessState(input: StateCreateInput): Promise<StateCreateResult> {
+  ensureLumosConfig(input.network);
   const records = listDeploymentRecords(defaultDeploymentRoot(input.cwd), {
     network: input.network,
     contract: input.contract,
@@ -82,6 +132,7 @@ export async function createProcessState(input: StateCreateInput): Promise<State
   if (record.operation === "consume") {
     throw new CliError(`deployment ${input.contract}@${input.tag} was consumed; pick a live tag`);
   }
+  const { payerAddress, payerLock } = resolveStateCreatePayer(input, record);
 
   const salt = input.instanceSalt ? saltBytes(input.instanceSalt) : new Uint8Array(randomBytes(16));
   const saltHex = bytesToHex(salt);

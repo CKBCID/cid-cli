@@ -22,7 +22,7 @@ cid process state create --help
 cid doctor
 ```
 
-Confirm `cid --version` prints `0.1.9` (or newer). `@ckb-cid/cli@0.1.8` was published before required `process state create --payer-address` and the embedded `ckb-cinnabar` ship, and its `deploy --help` already listed `--payer-address`, so that check alone cannot tell 0.1.8 from 0.1.9. On a current release, `cid process state create --help` must list `--payer-address`, and `cid doctor` must report `ok  embedded_cinnabar:` with an embedded path (not a missing binary). Soft `!!` lines for a missing config file, unreachable RPC, or missing `ckb-cli` are fine at this step.
+Confirm `cid --version` prints `0.1.9` (or newer). `@ckb-cid/cli@0.1.8` was published before `process state create --payer-address` and the embedded `ckb-cinnabar` ship, and its `deploy --help` already listed `--payer-address`, so that check alone cannot tell 0.1.8 from 0.1.9. On a current release, `cid process state create --help` must list `--payer-address`, and `cid doctor` must report `ok  embedded_cinnabar:` with an embedded path (not a missing binary). Soft `!!` lines for a missing config file, unreachable RPC, or missing `ckb-cli` are fine at this step.
 
 <details>
 <summary>If the version is older than 0.1.9, use the CLI from this checkout</summary>
@@ -103,7 +103,7 @@ export CID_CONFIG="$PWD/cid.yaml"
 
 Choose a standard secp256k1 account from the list (`ckb-cli account new` creates one). Fund its `ckt1…` address with [testnet CKB](https://faucet.nervos.org/). Budget roughly one CKB per byte of the executable, plus cell overhead, state capacity, change and fees.
 
-**Deployment and state creation each sign and broadcast a testnet transaction.** The required `--payer-address` selects the account that signs and pays for each of those transactions.
+**Deployment and state creation each sign and broadcast a testnet transaction.** Deployment requires `--payer-address` to select the account that signs and pays. State creation uses `--payer-address` when you pass it, and otherwise pays from the deployed contract's `contract_owner_address`.
 
 The payer owns the code cell by default. To give another account control over upgrades, set `OWNER_ADDRESS` to its testnet address and append `--contract-owner-address "$OWNER_ADDRESS"` to the command below. Choose an owner that can sign future migrations with `ckb-cli`.
 
@@ -115,7 +115,13 @@ cid --network testnet process deploy --contract my_process --tag v0.1.0 \
 
 Check `payer_address` and `contract_owner_address` in `deployment/testnet/my_process.json` and wait for the deployment transaction to [confirm](https://pudge.explorer.nervos.org/). Keep the binary in place. Reuse the tag to create a state cell initialized by `Process.init_state`.
 
-`process state create` also requires `--payer-address`. Pass the funded `ckt1…` account that should pay for the state cell and fees. It can be the same account used for deployment.
+`process state create` defaults `--payer-address` to the deployed contract's `contract_owner_address`. Omit the flag to pay from that owner, or pass a funded `ckt1…` account that should pay for the state cell and fees.
+
+```bash
+cid --network testnet process state create --contract my_process --tag v0.1.0
+```
+
+To pay from a different account:
 
 ```bash
 cid --network testnet process state create --contract my_process --tag v0.1.0 \
@@ -259,7 +265,7 @@ For diagnostics, offline encoding, CLI submission and upgrades, see the [command
 
 ## Video walkthrough
 
-When following the video, add `--payer-address` to the [deployment and state-create commands](#deploy-the-code-and-create-an-instance). The recording predates this requirement.
+When following the video, add `--payer-address` to the [deployment command](#deploy-the-code-and-create-an-instance). State creation can omit `--payer-address` and pay from the deployed contract owner. The recording predates the explicit deployment payer.
 
 [![Play the CID CLI walkthrough on Google Drive](docs/cid-cli-walkthrough.png)](https://drive.google.com/file/d/1IovM8CtnkQ6wM_jVmBaOJRctFus_HAUF/view?usp=drivesdk)
 

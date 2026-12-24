@@ -447,13 +447,13 @@ describe("cid process state create payer", () => {
   const mainnetPayer = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg89hyyu";
   const create = ["node", "cid", "process", "state", "create", "--contract", "demo", "--tag", "v0.1.0"];
 
-  it("requires --contract, --tag and --payer-address", async () => {
+  it("requires --contract and --tag", async () => {
     await expect(program().parseAsync(["node", "cid", "process", "state", "create"])).rejects.toThrow(
-      /required option|--contract|--tag|--payer-address/i,
+      /required option|--contract|--tag/i,
     );
     await expect(
-      program().parseAsync(["node", "cid", "process", "state", "create", "--contract", "demo", "--tag", "v0.1.0"]),
-    ).rejects.toThrow(/--payer-address/);
+      program().parseAsync(["node", "cid", "process", "state", "create", "--contract", "demo"]),
+    ).rejects.toThrow(/required option|--tag/i);
   });
 
   it.each([

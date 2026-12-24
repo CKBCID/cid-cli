@@ -1,5 +1,5 @@
 import { ccc } from "@ckb-ccc/core";
-import { decodeCidArgs } from "@ckb-cid/intention";
+import { decodeCidArgs, disassembleTable } from "@ckb-cid/intention";
 import {
   getCommittedCreatingPackHeight,
   resolveCreatingTransaction,
@@ -639,17 +639,48 @@ export async function classifySettlementHop(
 }
 
 
+/** Resolve the same timeout field and State dependency as CID timeout_burn. */
+export async function resolveTimeout(
+  client: ccc.Client,
+  intention: IntentionCell,
+  config?: Pick<CidConfig, "processStateOutPoint">,
+): Promise<{ blocks: bigint; dep?: ccc.CellDep }> {
+  if (!config?.processStateOutPoint) {
+    if (intention.xUdt?.typeScript.hashType === "type") {
+      throw new Error("Type xUDT reclaim requires processStateOutPoint");
+    }
+    return { blocks: TIMEOUT_BLOCKS };
+  }
+
+  const outPoint = ccc.OutPoint.from(config.processStateOutPoint);
+  const state = await client.getCellLive(outPoint, true);
+  if (
+    !state || !state.outPoint.eq(outPoint) ||
+    state.cellOutput.type?.hash() !== toCccHex(intention.processTypeHash)
+  ) {
+    throw new Error("Missing or mismatched live Process state Cell");
+  }
+  const [first] = disassembleTable(ccc.bytesFrom(state.outputData));
+  if (first?.length !== 8) throw new Error("Invalid Process state timeout");
+  return {
+    blocks: new DataView(first.buffer, first.byteOffset, 8).getBigUint64(0, true),
+    dep: ccc.CellDep.from({ outPoint, depType: "code" }),
+  };
+}
+
 /**
  * Check if an Intention has reached timeout (can be reclaimed via timeout_burn).
  *
  * @param client - CCC Client instance
  * @param intentionCell - Decoded Intention cell
+ * @param config - Live State reference for Process-defined timeouts
  * @returns true if timeout reached, false if not yet reached or transaction not confirmed
  * @throws Error if RPC lookup fails (network errors, etc.)
  */
 export async function isTimeoutReached(
   client: ccc.Client,
   intentionCell: IntentionCell,
+  config?: Pick<CidConfig, "processStateOutPoint">,
 ): Promise<boolean> {
   if (!intentionCell.outPoint.txHash) {
     return false;
@@ -669,5 +700,6 @@ export async function isTimeoutReached(
   const tipHeader = await client.getTipHeader();
   const judgeHeight = tipHeader.number;
 
-  return judgeHeight - packHeight >= TIMEOUT_BLOCKS;
+  const { blocks } = await resolveTimeout(client, intentionCell, config);
+  return judgeHeight - packHeight >= blocks;
 }

@@ -35,7 +35,7 @@ const config: CidConfig = {
   cidLock: DEFAULT_TESTNET_CID_LOCK,
   cidLockDep: {
     outPoint: {
-      txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+      txHash: "0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb",
       index: 0,
     },
     depType: "code",
@@ -132,6 +132,18 @@ const result = await sendIntention(
 );
 ```
 
+For the four testnet Orderbook markets, pass `XUDT_TESTNET_TYPE_HASH` as
+`codeHash`, `"type"` as `hashType` and the exact token script args. The full
+script hash identifies DOSOPEOPLE, STT, BTTT or ABC. Each uses 8 decimals,
+so `123_456_789n` represents 1.23456789 tokens. The SDK handles amounts
+as raw unsigned integers and preserves the script on change and reclaim.
+
+The public testnet CID v0.1.5 migration kept `DEFAULT_TESTNET_CID_LOCK`.
+Use the live CID code outpoint shown above. When funding testnet Type xUDT
+with that identity, the SDK checks the direct code dep against the live
+TYPE_ID before estimation and sending. Refresh the outpoint after migration.
+CCC's public testnet XUdt entry supplies the token code dep.
+
 ### 3. Find Intentions by Process
 
 ```typescript
@@ -175,6 +187,14 @@ console.log(`Found ${myIntentions.length} Intentions for user`);
 
 ### 5. Check Timeout and Reclaim
 
+For Process-defined timeouts, set `config.processStateOutPoint` to the
+current live State Cell's `{ txHash, index }`. Refresh it after settlement.
+The SDK verifies its type script hash against the Intention, reads the first
+Molecule field as `timeout_blocks` and includes that Cell as a dependency
+when estimating and reclaiming. The four testnet markets default to 25 blocks.
+Type xUDT requires this setting. For legacy Data1 and CKB clients without
+a State reference the fixed 10,800-block check remains available.
+
 ```typescript
 import {
   getIntention,
@@ -207,8 +227,8 @@ if (intention.status === "unknown") {
 
 // Only live Intentions can be reclaimed
 if (intention.status === "live") {
-  // Check if the 10,800-block timeout has been reached
-  const canReclaim = await isTimeoutReached(client, intention);
+  // Check the configured timeout
+  const canReclaim = await isTimeoutReached(client, intention, config);
   if (canReclaim) {
     console.log("Timeout reached, reclaiming...");
 
@@ -262,7 +282,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 - `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is IntentionStatus `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); creating txs with CCC status `"rejected"`, `"unknown"`, or other non-collectable values are omitted. `"live"` candidates are confirmed with `getCellLive` so spent CCC-cache entries are skipped.
 - `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock (same status rules as `findIntentionsByProcess`).
 - `getIntention(client, config, txHash, index)`: Get a specific Intention cell. Returns `null` for non-CID locks, invalid output indexes, or non-collectable creating-tx CCC statuses (`"rejected"`, `"unknown"`, etc.); throws on malformed CID args.
-- `isTimeoutReached(client, intentionCell)`: Check if timeout has been reached
+- `isTimeoutReached(client, intentionCell, config?)`: Check if timeout has been reached
 
 ### Timeout Functions
 
@@ -301,7 +321,7 @@ CID v0.1 defines three settlement paths:
 
 1. **digest_ok**: Process executes the Intention (Process Type ID in both inputs and outputs, no User Lock signature required)
 2. **digest_incompatible**: Keyless refund to User Lock (capacity may be shaved by up to 0.01 CKB for miner fee)
-3. **timeout_burn**: User-signed timeout reclaim after 10800 blocks (~36 hours), exact refund
+3. **timeout_burn**: User-signed timeout reclaim after the applicable timeout, exact refund
 
 This SDK handles **user-side operations**: sending Intentions and reclaiming timeouts. Process execution (digest_ok, digest_incompatible) is performed by the Process sequencer/SSRI backend, not by end users.
 
@@ -309,7 +329,7 @@ This SDK handles **user-side operations**: sending Intentions and reclaiming tim
 
 - **Protocol Repo**: [CKBCID/ckb-common-intention-dispatcher](https://github.com/CKBCID/ckb-common-intention-dispatcher)
 - **Lock Args Format**: `process_type_hash[32] || molecule(CidEntry { version, user_lock, payload })`
-- **Timeout**: 10800 blocks
+- **Timeout** depends on the Process State (legacy fallback 10,800 blocks).
 - **Max Refund Fee**: 1,000,000 shannons (0.01 CKB)
 
 ## Development

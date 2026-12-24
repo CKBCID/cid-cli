@@ -401,6 +401,26 @@ describe("sendIntention validation", () => {
     ).rejects.toThrow("xUDT amount out of range");
   });
 
+  it("rejects spent or mismatched CID code cells before funding Type xUDT", async () => {
+    const xUdt = {
+      typeScript: ccc.Script.from({
+        codeHash: "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+        hashType: "type",
+        args: "0xbf906d29291d84b5f274a4388e19ef1875dfcdc7179f4a6e6992732f28cdf3dc",
+      }),
+      amount: 123_456_789n,
+    };
+    for (const build of [sendIntention, estimateIntentionCost]) {
+      const signer = createMockSigner();
+      const run = () => build(signer, mockConfig, "0x" + "42".repeat(32), new Uint8Array(), 500_00000000n, xUdt);
+      // v0.1.4's outpoint is spent after migration. The TYPE_ID stays the same.
+      signer.client.getCellLive = vi.fn().mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ cellOutput: { type: xUdt.typeScript } });
+      await expect(run()).rejects.toThrow("live CID code Cell");
+      await expect(run()).rejects.toThrow("live CID code Cell");
+    }
+  });
+
   it("rejects xUDT with wrong code hash", async () => {
     const signer = createMockSigner();
     const processTypeHash = "0x" + "42".repeat(32);

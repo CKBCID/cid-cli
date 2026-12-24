@@ -28,6 +28,7 @@ export {
   fromCkbScript,
   occupiedCapacity,
   XUDT_CODE_HASH,
+  XUDT_TESTNET_TYPE_HASH,
   isStandardXUdt,
   decodeXUdtAmount,
   encodeXUdtAmount,

@@ -18,7 +18,9 @@ import {
   toCccHex,
   toCkbScript,
   XUDT_AMOUNT_MAX,
+  DEFAULT_TESTNET_CID_LOCK,
   XUDT_CODE_HASH,
+  XUDT_TESTNET_TYPE_HASH,
 } from "./utils.js";
 
 /**
@@ -94,8 +96,22 @@ async function buildValidatedIntentionOutput(
     const xudtScript = ccc.Script.from(xUdt.typeScript);
     if (!isStandardXUdt(xudtScript)) {
       throw new Error(
-        `xUDT Intention must use official xUDT code hash ${XUDT_CODE_HASH} with hash_type data1`,
+        `xUDT Intention must use official xUDT code hash ${XUDT_CODE_HASH} with hash_type data1 or testnet ${XUDT_TESTNET_TYPE_HASH} with hash_type type`,
       );
+    }
+    // The public testnet CID migrated in place. TYPE_ID identifies the lock,
+    // while its live code outpoint changes across releases.
+    if (
+      xudtScript.hashType === "type" &&
+      intentionLock.codeHash === DEFAULT_TESTNET_CID_LOCK.codeHash
+    ) {
+      const dep = config.cidLockDep;
+      const code = dep.depType === "code"
+        ? await signer.client.getCellLive(dep.outPoint, false)
+        : undefined;
+      if (code?.cellOutput.type?.hash() !== intentionLock.codeHash) {
+        throw new Error("Testnet Type xUDT requires a live CID code Cell matching the configured TYPE_ID");
+      }
     }
   }
 

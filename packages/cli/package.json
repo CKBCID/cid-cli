@@ -1,6 +1,6 @@
 {
   "name": "@ckb-cid/cli",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Globally installable CID developer CLI (`cid`)",
   "type": "module",
   "bin": {
@@ -23,7 +23,8 @@
     "README.md"
   ],
   "scripts": {
-    "build:native": "pnpm --dir ../ssri-ckb-vm run build",
+    "build:cinnabar": "pnpm --dir ../cinnabar-bin run build:force",
+    "build:native": "pnpm --dir ../ssri-ckb-vm run build && pnpm --dir ../cinnabar-bin run build && node ./scripts/verify-native-artifacts.mjs",
     "build": "pnpm run build:native && tsc -p tsconfig.json",
     "test": "pnpm run build:native && vitest run",
     "test:watch": "vitest",

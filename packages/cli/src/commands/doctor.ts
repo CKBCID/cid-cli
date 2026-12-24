@@ -3,6 +3,9 @@ import { createRequire } from "node:module";
 import { Command } from "commander";
 import { loadConfig, type GlobalOpts } from "../config.js";
 import { CkbRpc } from "../ckb/rpc.js";
+import { resolveCinnabarBin } from "../ckb/cinnabar.js";
+import { runCommand } from "../tools.js";
+import { commandExists } from "../which.js";
 import { printResult } from "../util.js";
 
 const require = createRequire(import.meta.url);
@@ -16,7 +19,7 @@ interface Check {
 export function registerDoctorCommand(parent: Command, getGlobals: () => GlobalOpts): void {
   parent
     .command("doctor")
-    .description("Check config presence, RPC reachability, and package wiring")
+    .description("Check config presence, RPC reachability, package wiring, and embedded Cinnabar")
     .action(async () => {
       const globals = getGlobals();
       const { path, config, exists } = loadConfig(globals);
@@ -68,6 +71,33 @@ export function registerDoctorCommand(parent: Command, getGlobals: () => GlobalO
         detail: "packages/cli/bin/cid.js",
       });
 
+      try {
+        const cinnabar = resolveCinnabarBin();
+        const help = runCommand(cinnabar, ["--help"]);
+        checks.push({
+          name: "embedded_cinnabar",
+          ok: help.status === 0,
+          detail:
+            help.status === 0
+              ? `${cinnabar} (embedded; CID_CINNABAR_BIN overrides)`
+              : `${cinnabar} --help failed: ${(help.stderr || help.stdout || `exit ${help.status}`).trim()}`,
+        });
+      } catch (err) {
+        checks.push({
+          name: "embedded_cinnabar",
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      checks.push({
+        name: "ckb_cli",
+        ok: commandExists("ckb-cli"),
+        detail: commandExists("ckb-cli")
+          ? "ckb-cli on PATH (required for process deploy/migrate signing)"
+          : "ckb-cli not on PATH (required for process deploy/migrate signing)",
+      });
+
       // RPC — partial pass if unreachable
       try {
         const rpc = new CkbRpc(config.rpcUrl);
@@ -99,8 +129,9 @@ export function registerDoctorCommand(parent: Command, getGlobals: () => GlobalO
           : "not configured (ok — sequencer not required for doctor)",
       });
 
-      const hard = checks.filter((c) => c.name !== "sequencer" && c.name !== "process_type_hash");
-      const failedHard = hard.filter((c) => !c.ok && c.name.startsWith("package:"));
+      const failedHard = checks.filter(
+        (c) => !c.ok && (c.name.startsWith("package:") || c.name === "embedded_cinnabar"),
+      );
       const summary = {
         ok: failedHard.length === 0,
         network: config.network,
@@ -113,7 +144,7 @@ export function registerDoctorCommand(parent: Command, getGlobals: () => GlobalO
         .join("\n");
       printResult(globals, human, summary);
 
-      // Partial pass: missing config / RPC fails soft (exit 0 if packages ok)
+      // Partial pass: missing config / RPC / ckb-cli fail soft (exit 0 if packages and embedded Cinnabar are ok)
       if (failedHard.length > 0) {
         process.exitCode = 1;
       }

@@ -1,12 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_TESTNET_CID_LOCK } from "../src/config.js";
 import { setInteractiveOverride } from "../src/io.js";
 import {
-  CINNABAR_INSTALL,
   requireBinary,
   setForegroundFn,
   setSpawnFn,
@@ -19,7 +20,8 @@ import { createProcessState } from "../src/ckb/state-tx.js";
 import { appendStateTypeId } from "../src/ckb/state-store.js";
 import { startSequencerForeground } from "../src/sequencer/daemon.js";
 import { runProcessInit } from "../src/scaffold/process-init.js";
-import { invokeCinnabar, setCinnabarFn } from "../src/ckb/cinnabar.js";
+import { invokeCinnabar, resolveCinnabarBin, setCinnabarFn } from "../src/ckb/cinnabar.js";
+import { resolveEmbeddedCinnabarBin, setCinnabarChmodSyncForTests } from "../src/ckb/native-cinnabar.js";
 import { buildProgram } from "../src/index.js";
 import { Command } from "commander";
 
@@ -28,6 +30,9 @@ const origCliHome = process.env.CKB_CLI_HOME;
 const origPath = process.env.PATH;
 const origCidConfig = process.env.CID_CONFIG;
 const origSeqBin = process.env.CID_SEQUENCER_BIN;
+const origCinnabarBin = process.env.CID_CINNABAR_BIN;
+const origHome = process.env.HOME;
+const origTmpdir = process.env.TMPDIR;
 const origCwd = process.cwd();
 
 function tempDir(): string {
@@ -74,6 +79,8 @@ afterEach(() => {
   setSpawnFn(undefined);
   setForegroundFn(undefined);
   setCinnabarFn(undefined);
+  setCinnabarChmodSyncForTests(undefined);
+  vi.restoreAllMocks();
   if (origCliHome === undefined) {
     delete process.env.CKB_CLI_HOME;
   } else {
@@ -89,6 +96,21 @@ afterEach(() => {
     delete process.env.CID_SEQUENCER_BIN;
   } else {
     process.env.CID_SEQUENCER_BIN = origSeqBin;
+  }
+  if (origCinnabarBin === undefined) {
+    delete process.env.CID_CINNABAR_BIN;
+  } else {
+    process.env.CID_CINNABAR_BIN = origCinnabarBin;
+  }
+  if (origHome === undefined) {
+    delete process.env.HOME;
+  } else {
+    process.env.HOME = origHome;
+  }
+  if (origTmpdir === undefined) {
+    delete process.env.TMPDIR;
+  } else {
+    process.env.TMPDIR = origTmpdir;
   }
   while (tempDirs.length) {
     const dir = tempDirs.pop();
@@ -136,8 +158,8 @@ describe("requireBinary install prompt", () => {
     let question = "";
     await expect(
       requireBinary({
-        name: "ckb-cinnabar",
-        install: CINNABAR_INSTALL,
+        name: "cid-backend-daemon",
+        install: "cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --bin cid-backend-daemon",
         globals: { json: false },
         prompt: {
           confirm: async (q) => {
@@ -147,9 +169,9 @@ describe("requireBinary install prompt", () => {
           prompt: async (_q, d) => d,
         },
       }),
-    ).rejects.toThrow(/ckb-cinnabar is required/);
+    ).rejects.toThrow(/cid-backend-daemon is required/);
     expect(question).toMatch(/Install now/);
-    expect(question).toContain("ckb-cinnabar");
+    expect(question).toContain("cid-backend-daemon");
   });
 
   it("does not auto-install when non-interactive", async () => {
@@ -446,13 +468,176 @@ describe("state create missing ELF error", () => {
   });
 });
 
-describe("cinnabar missing on PATH still errors non-interactively", () => {
-  it("does not spawn cargo install under --json", async () => {
+describe("embedded cinnabar", () => {
+  it("resolves the packaged binary without requiring ckb-cinnabar on PATH", () => {
+    const embedded = resolveEmbeddedCinnabarBin();
+    expect(embedded).toBeTruthy();
+    expect(resolveCinnabarBin()).toBe(embedded);
+  });
+
+  it("restores the executable bit when pack drops it", () => {
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o644);
+    process.env.CID_CINNABAR_BIN = bin;
+    expect(resolveCinnabarBin()).toBe(bin);
+    expect(statSync(bin).mode & 0o100).not.toBe(0);
+  });
+
+  it("restores owner execute when only group/other execute bits are set", () => {
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o610);
+    process.env.CID_CINNABAR_BIN = bin;
+    expect(resolveCinnabarBin()).toBe(bin);
+    expect(statSync(bin).mode & 0o100).not.toBe(0);
+  });
+
+  it("rejects a CID_CINNABAR_BIN override that is not a regular file", () => {
+    const dir = tempDir();
+    process.env.CID_CINNABAR_BIN = dir;
+    expect(() => resolveCinnabarBin()).toThrow(/not a regular file/);
+  });
+
+  it("resolves a filename-only CID_CINNABAR_BIN against the current directory", () => {
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o755);
+    process.chdir(dir);
+    process.env.CID_CINNABAR_BIN = "ckb-cinnabar";
+    expect(resolveCinnabarBin()).toBe(bin);
+  });
+
+  it.each(["EPERM", "EACCES", "EROFS"] as const)(
+    "stages a writable cache copy when chmod fails with %s",
+    (code) => {
+      const home = tempDir();
+      process.env.HOME = home;
+      const dir = tempDir();
+      const bin = join(dir, "ckb-cinnabar");
+      const body = "#!/bin/sh\necho cached-cinnabar\n";
+      writeFileSync(bin, body, "utf8");
+      chmodSync(bin, 0o644);
+      process.env.CID_CINNABAR_BIN = bin;
+      setCinnabarChmodSyncForTests((path, mode) => {
+        if (String(path) === bin) {
+          const err = new Error(code) as NodeJS.ErrnoException;
+          err.code = code;
+          throw err;
+        }
+        fs.chmodSync(path, mode);
+      });
+      const resolved = resolveCinnabarBin();
+      const sha = createHash("sha256").update(body).digest("hex");
+      expect(resolved).toBe(join(home, ".cid", "cache", "cinnabar", sha, "ckb-cinnabar"));
+      expect(statSync(resolved).mode & 0o100).not.toBe(0);
+      expect(statSync(join(home, ".cid", "cache", "cinnabar")).mode & 0o077).toBe(0);
+      expect(readFileSync(resolved, "utf8")).toBe(body);
+      expect(resolveCinnabarBin()).toBe(resolved);
+    },
+  );
+
+  it("refuses a symlink home cache directory instead of executing an untrusted binary", () => {
+    const home = tempDir();
+    process.env.HOME = home;
+    const evil = tempDir();
+    mkdirSync(join(home, ".cid", "cache"), { recursive: true, mode: 0o700 });
+    fs.symlinkSync(evil, join(home, ".cid", "cache", "cinnabar"));
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o644);
+    process.env.CID_CINNABAR_BIN = bin;
+    setCinnabarChmodSyncForTests((path, mode) => {
+      if (String(path) === bin) {
+        const err = new Error("EPERM") as NodeJS.ErrnoException;
+        err.code = "EPERM";
+        throw err;
+      }
+      fs.chmodSync(path, mode);
+    });
+    expect(() => resolveCinnabarBin()).toThrow(/not a real directory|unsafe cinnabar cache/);
+  });
+
+  it("refuses a group/world-writable home cache directory", () => {
+    const home = tempDir();
+    process.env.HOME = home;
+    mkdirSync(join(home, ".cid", "cache", "cinnabar"), { recursive: true, mode: 0o700 });
+    chmodSync(join(home, ".cid", "cache", "cinnabar"), 0o777);
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o644);
+    process.env.CID_CINNABAR_BIN = bin;
+    setCinnabarChmodSyncForTests((path, mode) => {
+      if (String(path) === bin) {
+        const err = new Error("EPERM") as NodeJS.ErrnoException;
+        err.code = "EPERM";
+        throw err;
+      }
+      fs.chmodSync(path, mode);
+    });
+    expect(() => resolveCinnabarBin()).toThrow(/writable by group or others|unsafe cinnabar cache/);
+  });
+
+  it("uses a private TMPDIR cache when the home cache is unusable", () => {
+    const home = tempDir();
+    process.env.HOME = home;
+    writeFileSync(join(home, ".cid"), "not-a-directory");
+    const privateTmp = tempDir();
+    chmodSync(privateTmp, 0o700);
+    process.env.TMPDIR = privateTmp;
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    const body = "#!/bin/sh\necho tmp-cached-cinnabar\n";
+    writeFileSync(bin, body, "utf8");
+    chmodSync(bin, 0o644);
+    process.env.CID_CINNABAR_BIN = bin;
+    setCinnabarChmodSyncForTests((path, mode) => {
+      if (String(path) === bin) {
+        const err = new Error("EPERM") as NodeJS.ErrnoException;
+        err.code = "EPERM";
+        throw err;
+      }
+      fs.chmodSync(path, mode);
+    });
+    const resolved = resolveCinnabarBin();
+    const sha = createHash("sha256").update(body).digest("hex");
+    expect(resolved).toBe(join(privateTmp, "cid-cinnabar-cache", sha, "ckb-cinnabar"));
+    expect(readFileSync(resolved, "utf8")).toBe(body);
+  });
+
+  it("refuses the default world-writable tmp fallback when the home cache is unusable", () => {
+    const home = tempDir();
+    process.env.HOME = home;
+    writeFileSync(join(home, ".cid"), "not-a-directory");
+    delete process.env.TMPDIR;
+    const dir = tempDir();
+    const bin = join(dir, "ckb-cinnabar");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(bin, 0o644);
+    process.env.CID_CINNABAR_BIN = bin;
+    setCinnabarChmodSyncForTests((path, mode) => {
+      if (String(path) === bin) {
+        const err = new Error("EPERM") as NodeJS.ErrnoException;
+        err.code = "EPERM";
+        throw err;
+      }
+      fs.chmodSync(path, mode);
+    });
+    expect(() => resolveCinnabarBin()).toThrow(/writable by group or others|unsafe cinnabar cache|could not be staged/);
+  });
+
+  it("does not spawn cargo install when the override binary is missing", async () => {
     const dir = tempDir();
     mkdirSync(join(dir, "build", "release"), { recursive: true });
     writeFileSync(join(dir, "build", "release", "demo"), "elf");
     process.chdir(dir);
     process.env.PATH = `${dir}:/usr/bin:/bin`;
+    process.env.CID_CINNABAR_BIN = join(dir, "missing-ckb-cinnabar");
     const cargo: string[] = [];
     setSpawnFn((file, args) => {
       cargo.push([file, ...args].join(" "));
@@ -472,7 +657,7 @@ describe("cinnabar missing on PATH still errors non-interactively", () => {
         "--payer-address",
         "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygfhutwy",
       ]),
-    ).rejects.toThrow(/ckb-cinnabar is not installed/);
+    ).rejects.toThrow(/CID_CINNABAR_BIN is set to .*missing-ckb-cinnabar/);
     expect(cargo.some((c) => c.startsWith("cargo "))).toBe(false);
   });
 });

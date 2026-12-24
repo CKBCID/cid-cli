@@ -1,6 +1,7 @@
 node_modules/
 dist/
 target/
+packages/cinnabar-bin/.cache/
 # Host/local native build leftovers (flat layout). Platform dirs below are shipped.
 packages/cli/native/*.so
 packages/cli/native/*.dylib

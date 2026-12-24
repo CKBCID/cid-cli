@@ -1,0 +1,13 @@
+{
+  "name": "@ckb-cid/cinnabar-bin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pinned ckb-cinnabar binaries embedded in @ckb-cid/cli",
+  "scripts": {
+    "build": "node ./scripts/build.mjs",
+    "build:force": "node ./scripts/build.mjs --force",
+    "test:copy-native": "node ./scripts/copy-native.test.mjs",
+    "test:build-skip": "node ./scripts/build-skip.test.mjs",
+    "test": "pnpm run test:copy-native && pnpm run test:build-skip"
+  }
+}

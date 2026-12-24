@@ -99,6 +99,7 @@ describe("cid help surface", () => {
     const out = helpText(["process", "deploy", "--help"]).replace(/\s+/g, " ");
     expect(out).toMatch(/--payer-address <address>.*required/i);
     expect(out).toMatch(/--contract-owner-address <address>.*default.*payer/i);
+    expect(out).toMatch(/embedded ckb-cinnabar/i);
   });
 
   it("explains the required payer for state create", () => {

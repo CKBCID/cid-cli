@@ -1,6 +1,7 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeNativeReadme } from "../../cli/scripts/write-native-readme.mjs";
 
 /**
  * Copy the SSRI CKB-VM cdylib into packages/cli/native/<platform>-<arch>/.
@@ -107,19 +108,10 @@ if (format !== want) {
 
 copyFileSync(copiedSrc, join(destDir, expectedName));
 
-writeFileSync(
-  join(destDir, "README.md"),
-  `# SSRI CKB-VM native (${platformKey})
-
-Library: \`${expectedName}\`
-Source: \`${copiedSrc}\`
-Format: \`${format}\`
-${targetTriple ? `Cargo target: \`${targetTriple}\`\n` : ""}
-The CLI loader resolves \`packages/cli/native/<platform>-<arch>/\` for the
-current Node process. See \`../SUPPORTED.md\` for the platforms shipped in the
-published CLI layout.
-`,
-  "utf8",
-);
+writeNativeReadme(destDir, platformKey, {
+  ssriSource: copiedSrc,
+  ssriFormat: format,
+  ssriTarget: targetTriple || undefined,
+});
 
 console.log(`ssri-ckb-vm: copied ${expectedName} → native/${platformKey}/`);

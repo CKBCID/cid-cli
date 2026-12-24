@@ -128,8 +128,6 @@ export function runForeground(
   };
 }
 
-export const CINNABAR_INSTALL =
-  "cargo install --git https://github.com/ashuralyk/ckb-cinnabar --locked";
 export const DAEMON_INSTALL =
   "cargo install --git https://github.com/CKBCID/ckb-cid-backend-server --locked --bin cid-backend-daemon";
 export const CKB_CLI_INSTALL =

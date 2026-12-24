@@ -16,14 +16,16 @@ Use `cid` to build and deploy a **Process** for [Common Intention Dispatch (CID)
 Start in **terminal A** with Node.js 22.19, npm, Git, Rust via [rustup](https://rustup.rs/), Make and a RISC-V capable Clang (tested with Clang 16). The commands below use CKB Testnet. You can develop and build locally without a wallet.
 
 ```bash
-npm install -g @ckb-cid/cli
-cid process deploy --help
+npm install -g @ckb-cid/cli@0.1.9
+cid --version
+cid process state create --help
+cid doctor
 ```
 
-Check that the help lists `--payer-address`. The npm release `0.1.7` predates this option.
+Confirm `cid --version` prints `0.1.9` (or newer). `@ckb-cid/cli@0.1.8` was published before required `process state create --payer-address` and the embedded `ckb-cinnabar` ship, and its `deploy --help` already listed `--payer-address`, so that check alone cannot tell 0.1.8 from 0.1.9. On a current release, `cid process state create --help` must list `--payer-address`, and `cid doctor` must report `ok  embedded_cinnabar:` with an embedded path (not a missing binary). Soft `!!` lines for a missing config file, unreachable RPC, or missing `ckb-cli` are fine at this step.
 
 <details>
-<summary>If the option is missing, use the CLI from this checkout</summary>
+<summary>If the version is older than 0.1.9, use the CLI from this checkout</summary>
 
 With pnpm 9, run these commands from the root of the [cid-cli repository](https://github.com/CKBCID/cid-cli). The shell function uses the local build from any directory in terminal A.
 
@@ -32,7 +34,9 @@ pnpm install --frozen-lockfile
 pnpm --filter '@ckb-cid/cli...' exec tsc -p tsconfig.json
 CID_CLI_JS="$PWD/packages/cli/bin/cid.js"
 cid() { node "$CID_CLI_JS" "$@"; }
-cid process deploy --help
+cid --version
+cid process state create --help
+cid doctor
 ```
 
 </details>
@@ -89,10 +93,9 @@ Projects generated from the [Process template in this checkout](packages/cli/tem
 
 ### Deploy the code and create an instance
 
-Use Linux x64 or macOS arm64 for [state creation](packages/cli/native/SUPPORTED.md). Install [ckb-cli v2](https://github.com/nervosnetwork/ckb-cli/releases) on your PATH and prepare the deployment tools and CLI configuration.
+Use Linux x64 or macOS arm64 for [state creation](packages/cli/native/SUPPORTED.md). Install [ckb-cli v2](https://github.com/nervosnetwork/ckb-cli/releases) on your PATH. `@ckb-cid/cli` ships an embedded `ckb-cinnabar` for those platforms, so a separate Cinnabar install is not required.
 
 ```bash
-cargo install --git https://github.com/ashuralyk/ckb-cinnabar --locked
 ckb-cli account list
 printf 'network: testnet\nrpcUrl: https://testnet.ckb.dev/rpc\n' > cid.yaml
 export CID_CONFIG="$PWD/cid.yaml"

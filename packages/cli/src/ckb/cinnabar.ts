@@ -1,7 +1,11 @@
 import type { GlobalOpts, NetworkName } from "../config.js";
 import { CliError } from "../util.js";
-import { CINNABAR_INSTALL, requireBinary, runCommand, shouldInheritTty } from "../tools.js";
+import { runCommand, shouldInheritTty } from "../tools.js";
+import { resolveCinnabarBin } from "./native-cinnabar.js";
 
+export { CINNABAR_BIN_ENV, resolveCinnabarBin, resolveEmbeddedCinnabarBin } from "./native-cinnabar.js";
+
+/** Display name kept for diagnostics; the live binary is resolved, not looked up on PATH. */
 export const CINNABAR_BIN = "ckb-cinnabar";
 
 export interface CinnabarDeployOpts {
@@ -39,18 +43,15 @@ export function setCinnabarFn(fn: CinnabarFn | undefined): void {
   injected = fn;
 }
 
-export async function ensureCinnabar(globals: GlobalOpts): Promise<void> {
-  await requireBinary({
-    name: CINNABAR_BIN,
-    install: CINNABAR_INSTALL,
-    globals,
-  });
+export async function ensureCinnabar(_globals: GlobalOpts): Promise<void> {
+  resolveCinnabarBin();
 }
 
 // Both CLI variants report 0.1.0. Check support before signing to avoid
 // retrying a deployment or migration that may already have been submitted.
 function cinnabarOutputFlags(cwd: string): string[] {
-  const help = runCommand(CINNABAR_BIN, ["--help"], { cwd });
+  const bin = resolveCinnabarBin();
+  const help = runCommand(bin, ["--help"], { cwd });
   if (help.status !== 0) {
     throw new CliError(`ckb-cinnabar --help failed: ${formatCinnabarError(help)}`);
   }
@@ -61,7 +62,7 @@ export function invokeCinnabar(args: string[], cwd: string): CinnabarResult {
   if (injected) {
     return injected(args, cwd);
   }
-  const result = runCommand(CINNABAR_BIN, args, {
+  const result = runCommand(resolveCinnabarBin(), args, {
     cwd,
     inheritTty: shouldInheritTty(),
   });

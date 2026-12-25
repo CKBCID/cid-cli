@@ -13,6 +13,7 @@ export type {
   CidLockDepConfig,
   XUdtAsset,
   CidConfig,
+  CidTimeoutConfig,
   IntentionStatus,
   SettlementHop,
   IntentionCell,
@@ -30,13 +31,13 @@ export {
   XUDT_CODE_HASH,
   XUDT_TESTNET_TYPE_HASH,
   isStandardXUdt,
+  xUdtCellSatisfiesScript,
   decodeXUdtAmount,
   encodeXUdtAmount,
   encodeXUdtAmountRaw,
   assertXUdtAmount,
   XUDT_AMOUNT_MIN,
   XUDT_AMOUNT_MAX,
-  TIMEOUT_BLOCKS,
   MAX_REFUND_FEE,
 } from "./utils.js";
 

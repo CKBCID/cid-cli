@@ -195,7 +195,8 @@ export async function buildCompletedIntentionTx(
     }),
   );
 
-  // xUDT cell dep if needed — match the token script, not the client's default XUdt.
+  // xUDT cell dep if needed — attach the client's XUdt dep only when its live
+  // code cell satisfies the token script (Data1 data hash or TYPE_ID type hash).
   if (xUdt) {
     await addMatchingXUdtCellDep(tx, client, xUdt.typeScript);
   }

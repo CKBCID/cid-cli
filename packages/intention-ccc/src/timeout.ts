@@ -3,6 +3,7 @@ import { getCommittedCreatingConfirmation } from "./creatingTx.js";
 import { decodeIntentionCell, isCidIntentionLock, resolveTimeout } from "./query.js";
 import type {
   CidConfig,
+  CidTimeoutConfig,
   IntentionCell,
   TimeoutReclaimResult,
 } from "./types.js";
@@ -71,7 +72,7 @@ const INTENTION_NOT_LIVE_ERROR =
  */
 export async function reclaimTimeout(
   signer: ccc.Signer,
-  config: CidConfig,
+  config: CidTimeoutConfig,
   intentionCell: IntentionCell,
   options?: TimeoutReclaimOptions,
 ): Promise<TimeoutReclaimResult> {
@@ -89,7 +90,7 @@ export async function reclaimTimeout(
  */
 export async function buildTimeoutReclaimTx(
   signer: ccc.Signer,
-  config: CidConfig,
+  config: CidTimeoutConfig,
   intentionCell: IntentionCell,
   options?: TimeoutReclaimOptions,
 ): Promise<ccc.Transaction> {
@@ -401,7 +402,7 @@ async function requireLiveIntentionCell(
  */
 async function buildTimeoutReclaimSkeleton(
   client: ccc.Client,
-  config: CidConfig,
+  config: CidTimeoutConfig,
   liveIntention: IntentionCell,
   stateDep: ccc.CellDep,
   extraCellDeps?: ccc.CellDepLike[],
@@ -440,7 +441,8 @@ async function buildTimeoutReclaimSkeleton(
 
   tx.addCellDeps(stateDep);
 
-  // xUDT dep if present — match the token script, not the client's default XUdt.
+  // xUDT dep if present — attach the client's XUdt dep only when its live
+  // code cell satisfies the token script (Data1 data hash or TYPE_ID type hash).
   if (liveIntention.xUdt && isStandardXUdt(liveIntention.xUdt.typeScript)) {
     await addMatchingXUdtCellDep(tx, client, liveIntention.xUdt.typeScript);
   }
@@ -476,7 +478,7 @@ async function buildTimeoutReclaimSkeleton(
  */
 export async function estimateTimeoutReclaimFee(
   signer: ccc.Signer,
-  config: CidConfig,
+  config: CidTimeoutConfig,
   intentionCell: IntentionCell,
   feeRate?: bigint,
   extraCellDeps?: ccc.CellDepLike[],

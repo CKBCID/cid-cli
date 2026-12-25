@@ -488,40 +488,9 @@ describe("sendIntention validation", () => {
     expect(signer.client.getCellLive).toHaveBeenCalled();
   });
 
-  it("rejects Data1 xUDT when the client XUdt deployment is TYPE_ID", async () => {
+  it("rejects TYPE_ID xUDT when the client XUdt deployment is Data1-only", async () => {
     const signer = createMockSigner();
-    signer.client.getKnownScript = vi.fn(async (script: ccc.KnownScript) => {
-      if (script === ccc.KnownScript.XUdt) {
-        return knownXUdtInfo("type");
-      }
-      return { cellDeps: [] };
-    });
-    const xUdt = {
-      typeScript: ccc.Script.from({
-        codeHash: XUDT_CODE_HASH,
-        hashType: "data1",
-        args: "0x1234",
-      }),
-      amount: 1000000n,
-    };
-    vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
-    vi.spyOn(ccc.Transaction.prototype, "completeInputsByUdt").mockResolvedValue();
-    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue();
-    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue();
-    await expect(
-      sendIntention(
-        signer,
-        mockConfig,
-        "0x" + "42".repeat(32),
-        new Uint8Array([1, 2, 3, 4]),
-        250_00000000n,
-        xUdt,
-      ),
-    ).rejects.toThrow("does not match this client's XUdt deployment");
-  });
-
-  it("rejects TYPE_ID xUDT when the client XUdt deployment is Data1", async () => {
-    const signer = createMockSigner();
+    const xUdtDep = knownXUdtInfo("data1");
     const xUdt = {
       typeScript: ccc.Script.from({
         codeHash: XUDT_TESTNET_TYPE_HASH,
@@ -530,12 +499,28 @@ describe("sendIntention validation", () => {
       }),
       amount: 123_456_789n,
     };
-    signer.client.getCellLive = vi.fn().mockResolvedValue({
-      cellOutput: {
-        type: {
-          hash: () => DEFAULT_TESTNET_CID_LOCK.codeHash,
+    signer.client.getCellDeps = vi.fn(async () =>
+      xUdtDep.cellDeps.map((info) => ccc.CellDep.from(info.cellDep)),
+    );
+    signer.client.getCellLive = vi.fn(async (outPoint: ccc.OutPointLike) => {
+      const point = ccc.OutPoint.from(outPoint);
+      if (point.txHash === mockConfig.cidLockDep.outPoint.txHash) {
+        return {
+          cellOutput: {
+            type: {
+              hash: () => DEFAULT_TESTNET_CID_LOCK.codeHash,
+            },
+          },
+        };
+      }
+      return ccc.Cell.from({
+        outPoint: point,
+        cellOutput: {
+          capacity: 1000_00000000n,
+          lock: { codeHash: "0x" + "11".repeat(32), hashType: "type", args: "0x" },
         },
-      },
+        outputData: "0x",
+      });
     });
     await expect(
       sendIntention(
@@ -546,7 +531,7 @@ describe("sendIntention validation", () => {
         500_00000000n,
         xUdt,
       ),
-    ).rejects.toThrow("does not match this client's XUdt deployment");
+    ).rejects.toThrow("is not satisfied by this client's XUdt deployment");
   });
 
   it("rejects xUDT with wrong code hash", async () => {

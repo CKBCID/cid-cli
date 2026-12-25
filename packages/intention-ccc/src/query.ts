@@ -6,6 +6,7 @@ import {
 } from "./creatingTx.js";
 import type {
   CidConfig,
+  CidTimeoutConfig,
   IntentionCell,
   IntentionStatus,
   SettlementHop,
@@ -645,7 +646,7 @@ export async function classifySettlementHop(
 export async function resolveTimeout(
   client: ccc.Client,
   intention: IntentionCell,
-  config?: Pick<CidConfig, "processStateOutPoint">,
+  config?: Pick<CidTimeoutConfig, "processStateOutPoint"> | Pick<CidConfig, "processStateOutPoint">,
 ): Promise<{ blocks: bigint; dep: ccc.CellDep }> {
   if (!config?.processStateOutPoint) {
     throw new Error(
@@ -682,7 +683,7 @@ export async function resolveTimeout(
 export async function isTimeoutReached(
   client: ccc.Client,
   intentionCell: IntentionCell,
-  config?: Pick<CidConfig, "processStateOutPoint">,
+  config: CidTimeoutConfig | Pick<CidTimeoutConfig, "processStateOutPoint">,
 ): Promise<boolean> {
   if (!intentionCell.outPoint.txHash) {
     return false;

@@ -143,13 +143,58 @@ export function isStandardXUdt(typeScript: ccc.ScriptLike): boolean {
   );
 }
 
+function knownXUdtMatchesToken(
+  known: { codeHash: string; hashType: string },
+  script: ccc.Script,
+): boolean {
+  return (
+    known.codeHash.toLowerCase() === script.codeHash.toLowerCase() &&
+    known.hashType === script.hashType
+  );
+}
+
+/**
+ * True when a live code cell can execute `script`.
+ * Data1 matches the cell data hash; TYPE_ID matches the cell's type script hash.
+ * The official testnet xUDT cell satisfies both identities.
+ */
+export function xUdtCellSatisfiesScript(
+  cell: { outputData?: ccc.HexLike; cellOutput?: { type?: ccc.ScriptLike | null } },
+  typeScript: ccc.ScriptLike,
+): boolean {
+  const script = ccc.Script.from(typeScript);
+  if (script.hashType === "data1") {
+    return ccc.hashCkb(cell.outputData ?? "0x").toLowerCase() === script.codeHash.toLowerCase();
+  }
+  if (script.hashType === "type") {
+    const type = cell.cellOutput?.type;
+    if (!type) {
+      return false;
+    }
+    return ccc.Script.from(type).hash().toLowerCase() === script.codeHash.toLowerCase();
+  }
+  return false;
+}
+
+function xUdtDepMismatchError(
+  script: ccc.Script,
+  known: { codeHash: string; hashType: string },
+): Error {
+  return new Error(
+    `xUDT type script ${script.codeHash} (${script.hashType}) is not satisfied by this client's XUdt deployment ${known.codeHash} (${known.hashType})`,
+  );
+}
+
 /**
  * Attach the xUDT code dep for `typeScript`.
  *
  * CCC `KnownScript.XUdt` is network-specific: public testnet clients expose the
- * TYPE_ID deployment, while public mainnet clients expose Data1. Using that
- * known script blindly attaches the wrong dep when the token identity differs.
- * Require the client's XUdt `codeHash`/`hashType` to match the token script.
+ * TYPE_ID deployment, while public mainnet clients expose Data1. The official
+ * testnet xUDT code cell satisfies both identities, so Data1 tokens remain
+ * valid on a public testnet client. Resolve the client's XUdt cell deps and
+ * require each live code cell to satisfy the token script. Reject tokens whose
+ * identity is not satisfied by that deployment (for example testnet TYPE_ID
+ * xUDT on a mainnet Data1-only cell).
  */
 export async function addMatchingXUdtCellDep(
   tx: ccc.Transaction,
@@ -163,15 +208,25 @@ export async function addMatchingXUdtCellDep(
     );
   }
   const known = await client.getKnownScript(ccc.KnownScript.XUdt);
-  if (
-    known.codeHash.toLowerCase() !== script.codeHash.toLowerCase() ||
-    known.hashType !== script.hashType
-  ) {
-    throw new Error(
-      `xUDT type script ${script.codeHash} (${script.hashType}) does not match this client's XUdt deployment ${known.codeHash} (${known.hashType})`,
-    );
+  if (knownXUdtMatchesToken(known, script)) {
+    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+    return;
   }
-  await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+
+  const resolved = await client.getCellDeps(known.cellDeps);
+  if (resolved.length === 0) {
+    throw xUdtDepMismatchError(script, known);
+  }
+  for (const dep of resolved) {
+    if (dep.depType !== "code") {
+      throw xUdtDepMismatchError(script, known);
+    }
+    const cell = await client.getCellLive(dep.outPoint, true);
+    if (!cell || !xUdtCellSatisfiesScript(cell, script)) {
+      throw xUdtDepMismatchError(script, known);
+    }
+  }
+  tx.addCellDeps(...resolved);
 }
 
 /**
@@ -241,5 +296,4 @@ export function encodeXUdtAmount(amount: bigint): Uint8Array {
 /**
  * Protocol constants.
  */
-export const TIMEOUT_BLOCKS = 10800n;
 export const MAX_REFUND_FEE = 1_000_000n; // 0.01 CKB in shannons

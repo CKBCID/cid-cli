@@ -137,21 +137,30 @@ const result = await sendIntention(
 );
 ```
 
-For the four testnet Orderbook markets, pass `XUDT_TESTNET_TYPE_HASH` as
-`codeHash`, `"type"` as `hashType` and the exact token script args. The full
-script hash identifies DOSOPEOPLE, STT, BTTT or ABC. Each uses 8 decimals,
-so `123_456_789n` represents 1.23456789 tokens. The SDK handles amounts
-as raw unsigned integers and preserves the script on change and reclaim.
+Official Data1 xUDT (`XUDT_CODE_HASH`, `hashType: "data1"`) is valid on both
+public testnet and public mainnet. For the four testnet Orderbook markets,
+pass `XUDT_TESTNET_TYPE_HASH` as `codeHash`, `"type"` as `hashType` and the
+exact token script args. The full script hash identifies DOSOPEOPLE, STT,
+BTTT or ABC. Each uses 8 decimals, so `123_456_789n` represents 1.23456789
+tokens. The SDK handles amounts as raw unsigned integers and preserves the
+script on change and reclaim.
 
 The public testnet CID v0.1.5 migration kept `DEFAULT_TESTNET_CID_LOCK`.
 Use the live CID code outpoint shown above. When funding testnet Type xUDT
 with that identity, the SDK checks the direct code dep against the live
 TYPE_ID before estimation and sending. Refresh the outpoint after migration.
-The SDK attaches the xUDT code dep only when the token script's `codeHash`
-and `hashType` match the client's `KnownScript.XUdt` deployment: CCC public
-testnet clients expose the TYPE_ID xUDT, and public mainnet clients expose
-Data1. A Data1 token on a testnet client, or a TYPE_ID token on a mainnet
-client, is rejected instead of attaching the other network's dep.
+
+CCC 1.24 `KnownScript.XUdt` is network-specific: public testnet clients
+expose TYPE_ID xUDT, and public mainnet clients expose Data1. The SDK
+resolves that known script's cell deps through the client and attaches them
+only when each live code cell satisfies the token script. Data1 matches the
+cell data hash; TYPE_ID matches the cell type script hash. The official
+testnet xUDT code cell
+(`0xbf6fb538763efec2a70a6a3dcb7242787087e1030c4e7d86585bc63a9d337f5f:0`)
+satisfies both identities, so a Data1 token on a public testnet client
+attaches that same dep. A TYPE_ID token on a mainnet client is rejected
+because the mainnet Data1 cell has no matching TYPE_ID. Non-standard xUDT
+scripts are rejected.
 
 ### 3. Find Intentions by Process
 
@@ -323,16 +332,16 @@ functions `sendIntention` and `reclaimTimeout` each build a fresh transaction.
 - `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is IntentionStatus `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); creating txs with CCC status `"rejected"`, `"unknown"`, or other non-collectable values are omitted. `"live"` candidates are confirmed with `getCellLive` so spent CCC-cache entries are skipped.
 - `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock (same status rules as `findIntentionsByProcess`).
 - `getIntention(client, config, txHash, index)`: Get a specific Intention cell. Returns `null` for non-CID locks, invalid output indexes, or non-collectable creating-tx CCC statuses (`"rejected"`, `"unknown"`, etc.); throws on malformed CID args.
-- `isTimeoutReached(client, intentionCell, config?)`: Check if timeout has been reached. Requires `config.processStateOutPoint` once the creating transaction is confirmed.
+- `isTimeoutReached(client, intentionCell, config)`: Check if timeout has been reached. Requires `config.processStateOutPoint` once the creating transaction is confirmed.
 
 ### Timeout Functions
 
-- `buildTimeoutReclaimTx(signer, config, intentionCell, options?)` returns an unsigned refund with the live Intention, fee inputs, CellDeps and confirmation and tip headers. It enforces the same timeout and ownership checks as `reclaimTimeout`.
-- `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction. Ensures a pure-capacity input locked by the embedded User Lock is present (not only AnyoneCanPay; typed or data-bearing User Lock cells are rejected).
+- `buildTimeoutReclaimTx(signer, config, intentionCell, options?)` returns an unsigned refund with the live Intention, fee inputs, CellDeps and confirmation and tip headers. It enforces the same timeout and ownership checks as `reclaimTimeout`. `config` must include `processStateOutPoint`.
+- `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction. Ensures a pure-capacity input locked by the embedded User Lock is present (not only AnyoneCanPay; typed or data-bearing User Lock cells are rejected). `config` must include `processStateOutPoint`.
   - `options.feeRate?: bigint` - Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`)
   - `options.extraCellDeps?: CellDepLike[]` - Optional cell deps for non-secp user locks
 - For diagnostics, queries can still decode cells with a zero xUDT amount or a `data2` embedded User Lock. CID rejects spending those cells; fee estimation and reclaim reject them before signing.
-- `estimateTimeoutReclaimFee(signer, config, intentionCell, feeRate?, extraCellDeps?)`: Estimate reclaim fee by running the same fee-input collection as `reclaimTimeout` (no sign/broadcast). `feeRate` defaults to `signer.client.getFeeRate()`; `extraCellDeps` match `reclaimTimeout`.
+- `estimateTimeoutReclaimFee(signer, config, intentionCell, feeRate?, extraCellDeps?)`: Estimate reclaim fee by running the same fee-input collection as `reclaimTimeout` (no sign/broadcast). `feeRate` defaults to `signer.client.getFeeRate()`; `extraCellDeps` match `reclaimTimeout`. `config` must include `processStateOutPoint`.
 - `canReclaimTimeout(signer, intentionCell)`: Check if signer controls the User Lock
 
 ### Types
@@ -342,6 +351,10 @@ interface CidConfig {
   cidLock: CidLockConfig;
   cidLockDep: CidLockDepConfig;
   processStateOutPoint?: OutPointLike;
+}
+
+interface CidTimeoutConfig extends CidConfig {
+  processStateOutPoint: OutPointLike;
 }
 
 interface IntentionCell {

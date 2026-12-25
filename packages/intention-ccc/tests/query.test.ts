@@ -10,6 +10,11 @@ import {
   classifySettlementHop,
 } from "../src/query.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
+import {
+  FIXTURE_PROCESS_STATE_OUT_POINT,
+  isProcessStateOutPoint,
+  mockLiveProcessState,
+} from "./reclaim-fixture.js";
 
 // Mock config
 const mockConfig: CidConfig = {
@@ -19,11 +24,12 @@ const mockConfig: CidConfig = {
   },
   cidLockDep: {
     outPoint: {
-      txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+      txHash: "0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb",
       index: 0,
     },
     depType: "code",
   },
+  processStateOutPoint: FIXTURE_PROCESS_STATE_OUT_POINT,
 };
 
 describe("findIntentionsByProcess search mode", () => {
@@ -1155,7 +1161,7 @@ describe("getIntention status detection", () => {
     } as unknown as ccc.Client;
 
     // Error should propagate, not return false
-    await expect(isTimeoutReached(mockClient, mockIntention)).rejects.toThrow("RPC connection failed");
+    await expect(isTimeoutReached(mockClient, mockIntention, mockConfig)).rejects.toThrow("RPC connection failed");
   });
 
   it("returns false for isTimeoutReached when cached committed is raw unknown after reorg", async () => {
@@ -1198,7 +1204,7 @@ describe("getIntention status detection", () => {
       },
     } as unknown as ccc.Client;
 
-    expect(await isTimeoutReached(mockClient, mockIntention)).toBe(false);
+    expect(await isTimeoutReached(mockClient, mockIntention, mockConfig)).toBe(false);
   });
 
   it.each([
@@ -1219,7 +1225,7 @@ describe("getIntention status detection", () => {
     } as unknown as ccc.Client;
     const intention = { outPoint: { txHash: "0x" + "ab".repeat(32), index: 0 } } as IntentionCell;
 
-    await expect(isTimeoutReached(client, intention)).resolves.toBe(false);
+    await expect(isTimeoutReached(client, intention, mockConfig)).resolves.toBe(false);
     expect(getTipHeader).not.toHaveBeenCalled();
   });
 
@@ -1261,10 +1267,39 @@ describe("getIntention status detection", () => {
       async getTipHeader() {
         return { number: 12_000n + 10_800n };
       },
+      async getCellLive(outPoint: { txHash: string; index: number | bigint }) {
+        if (isProcessStateOutPoint(outPoint)) {
+          return mockLiveProcessState(mockIntention.processTypeHash);
+        }
+        return undefined;
+      },
     } as unknown as ccc.Client;
 
     // With raw pack=12000 and tip=22800, timeout is exactly reached
-    expect(await isTimeoutReached(mockClient, mockIntention)).toBe(true);
+    expect(await isTimeoutReached(mockClient, mockIntention, mockConfig)).toBe(true);
+  });
+
+  it("requires processStateOutPoint for CKB timeout checks", async () => {
+    const mockIntention = {
+      outPoint: { txHash: "0x" + "d2".repeat(32), index: 0 },
+      processTypeHash: "0x" + "42".repeat(32),
+    } as IntentionCell;
+    const mockClient = {
+      async getTransaction() {
+        return {
+          status: "committed",
+          transaction: ccc.Transaction.from({}),
+          blockNumber: 1000n,
+        };
+      },
+      async getTipHeader() {
+        return { number: 20_000n };
+      },
+    } as unknown as ccc.Client;
+    const { processStateOutPoint: _, ...withoutState } = mockConfig;
+    await expect(
+      isTimeoutReached(mockClient, mockIntention, withoutState),
+    ).rejects.toThrow("processStateOutPoint");
   });
 
   it.each([255, 3] as const)(

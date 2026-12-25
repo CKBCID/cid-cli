@@ -6,6 +6,7 @@ import {
 } from "./creatingTx.js";
 import type {
   CidConfig,
+  CidTimeoutConfig,
   IntentionCell,
   IntentionStatus,
   SettlementHop,
@@ -15,7 +16,6 @@ import {
   decodeXUdtAmount,
   fromCkbScript,
   isStandardXUdt,
-  TIMEOUT_BLOCKS,
   toCccHex,
 } from "./utils.js";
 
@@ -639,17 +639,19 @@ export async function classifySettlementHop(
 }
 
 
-/** Resolve the same timeout field and State dependency as CID timeout_burn. */
+/**
+ * Resolve the same timeout field and State dependency as CID timeout_burn.
+ * Live CID always reads `timeout_blocks` from the matching Process state CellDep.
+ */
 export async function resolveTimeout(
   client: ccc.Client,
   intention: IntentionCell,
-  config?: Pick<CidConfig, "processStateOutPoint">,
-): Promise<{ blocks: bigint; dep?: ccc.CellDep }> {
+  config?: Pick<CidTimeoutConfig, "processStateOutPoint"> | Pick<CidConfig, "processStateOutPoint">,
+): Promise<{ blocks: bigint; dep: ccc.CellDep }> {
   if (!config?.processStateOutPoint) {
-    if (intention.xUdt?.typeScript.hashType === "type") {
-      throw new Error("Type xUDT reclaim requires processStateOutPoint");
-    }
-    return { blocks: TIMEOUT_BLOCKS };
+    throw new Error(
+      "Timeout checks require processStateOutPoint for the live Process state Cell",
+    );
   }
 
   const outPoint = ccc.OutPoint.from(config.processStateOutPoint);
@@ -673,14 +675,15 @@ export async function resolveTimeout(
  *
  * @param client - CCC Client instance
  * @param intentionCell - Decoded Intention cell
- * @param config - Live State reference for Process-defined timeouts
+ * @param config - Live State reference. `processStateOutPoint` is required once
+ *   the Intention creating transaction is confirmed.
  * @returns true if timeout reached, false if not yet reached or transaction not confirmed
  * @throws Error if RPC lookup fails (network errors, etc.)
  */
 export async function isTimeoutReached(
   client: ccc.Client,
   intentionCell: IntentionCell,
-  config?: Pick<CidConfig, "processStateOutPoint">,
+  config: CidTimeoutConfig | Pick<CidTimeoutConfig, "processStateOutPoint">,
 ): Promise<boolean> {
   if (!intentionCell.outPoint.txHash) {
     return false;

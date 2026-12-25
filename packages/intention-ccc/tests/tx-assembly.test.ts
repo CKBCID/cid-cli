@@ -10,7 +10,14 @@ import {
 } from "../src/index.js";
 import { XUDT_CODE_HASH, fromCkbScript } from "../src/utils.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
-import { feeCell as makeFeeCell, intentionOnChain } from "./reclaim-fixture.js";
+import {
+  feeCell as makeFeeCell,
+  FIXTURE_PROCESS_STATE_OUT_POINT,
+  intentionOnChain,
+  isProcessStateOutPoint,
+  knownXUdtInfo,
+  mockLiveProcessState,
+} from "./reclaim-fixture.js";
 
 const testnetCode = "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb";
 const assets = [
@@ -39,6 +46,7 @@ const mockConfig: CidConfig = {
     },
     depType: "code",
   },
+  processStateOutPoint: FIXTURE_PROCESS_STATE_OUT_POINT,
 };
 
 /** Attach getCell / findCellsByLock so reclaimTimeout can ensure a User Lock fee input. */
@@ -68,6 +76,9 @@ function withUserLockFeeCells(
     }
   };
   client.getCellLive = async (outPoint: { txHash: string; index: number | bigint }) => {
+    if (isProcessStateOutPoint(outPoint)) {
+      return mockLiveProcessState(intention.processTypeHash);
+    }
     const index = Number(outPoint.index);
     if (
       outPoint.txHash === intention.outPoint.txHash &&
@@ -114,6 +125,12 @@ describe("Real transaction assembly", () => {
         },
         async getFeeRate() {
           return 1000n;
+        },
+        async getKnownScript(script: ccc.KnownScript) {
+          if (script === ccc.KnownScript.XUdt) {
+            return knownXUdtInfo(asset.script.hashType === "type" ? "type" : "data1");
+          }
+          return { cellDeps: [] };
         },
       } as unknown as ccc.Client;
 
@@ -311,7 +328,7 @@ describe("Real transaction assembly", () => {
         cellOutput: { capacity: 900_00000000n, lock: { ...mockConfig.cidLock, args: "0x" }, type: stateType },
         outputData: "0x10000000080000001900000000000000", // timeout_blocks = 25
       });
-      const config = typed ? { ...mockConfig, processStateOutPoint: state.outPoint } : mockConfig;
+      const config = { ...mockConfig, processStateOutPoint: state.outPoint };
       const udtAmount = 123_456_789n;
 
       const mockIntention: IntentionCell = {
@@ -362,14 +379,17 @@ describe("Real transaction assembly", () => {
             }
             return undefined;
           },
-          async getKnownScript() {
+          async getKnownScript(known: ccc.KnownScript) {
+            if (known === ccc.KnownScript.XUdt) {
+              return knownXUdtInfo(typed ? "type" : "data1");
+            }
             return { cellDeps: [] };
           },
         },
         mockIntention,
       ) as unknown as ccc.Client;
 
-      if (typed) {
+      {
         const live = mockClient.getCellLive.bind(mockClient);
         mockClient.getCellLive = async (point, ...args) =>
           state.outPoint.eq(ccc.OutPoint.from(point)) ? state : live(point, ...args);
@@ -396,8 +416,11 @@ describe("Real transaction assembly", () => {
       vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(1);
       vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue();
 
+      {
+        const { processStateOutPoint: _, ...withoutState } = mockConfig;
+        await expect(reclaimTimeout(mockSigner, withoutState, mockIntention)).rejects.toThrow("processStateOutPoint");
+      }
       if (typed) {
-        await expect(reclaimTimeout(mockSigner, mockConfig, mockIntention)).rejects.toThrow("processStateOutPoint");
         const unrelated = { ...mockIntention, processTypeHash: "0x" + "44".repeat(32) };
         await expect(isTimeoutReached(mockClient, unrelated, config)).rejects.toThrow("Process state");
         expect(await isTimeoutReached(mockClient, mockIntention, config)).toBe(false);
@@ -437,7 +460,7 @@ describe("Real transaction assembly", () => {
       expect(capturedTx!.toBytes()).toEqual(unsigned.toBytes());
       expect(capturedTx!.cellDeps.some((dep) =>
         dep.depType === "code" && dep.outPoint.eq(state.outPoint)
-      )).toBe(typed);
+      )).toBe(true);
 
       // Verify xUDT refund
       expect(capturedTx).toBeDefined();
@@ -510,7 +533,10 @@ describe("Real transaction assembly", () => {
             }
             return undefined;
           },
-          async getKnownScript() {
+          async getKnownScript(script: ccc.KnownScript) {
+            if (script === ccc.KnownScript.XUdt) {
+              return knownXUdtInfo("data1");
+            }
             return { cellDeps: [] };
           },
         },

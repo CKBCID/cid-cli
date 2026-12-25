@@ -6,6 +6,7 @@ import {
   fromCkbScript,
   occupiedCapacity,
   isStandardXUdt,
+  xUdtCellSatisfiesScript,
   decodeXUdtAmount,
   encodeXUdtAmount,
   encodeXUdtAmountRaw,
@@ -190,6 +191,22 @@ describe("@ckb-cid/intention-ccc utils", () => {
         expect(isStandardXUdt({ codeHash, hashType, args })).toBe(false);
       }
       expect(isStandardXUdt({ codeHash: XUDT_CODE_HASH, hashType: "type", args })).toBe(false);
+    });
+
+    it("matches Data1 by cell data hash and TYPE_ID by type script hash", () => {
+      const data1 = { codeHash: XUDT_CODE_HASH, hashType: "data1" as const, args: "0x1234" };
+      const typeId = {
+        codeHash: "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+        hashType: "type" as const,
+        args: "0x1234",
+      };
+      expect(xUdtCellSatisfiesScript({ outputData: "0x" }, data1)).toBe(false);
+      expect(
+        xUdtCellSatisfiesScript(
+          { outputData: "0x", cellOutput: { type: null } },
+          typeId,
+        ),
+      ).toBe(false);
     });
 
     it("rejects non-xUDT script", () => {

@@ -15,7 +15,7 @@ describe("@ckb-cid/intention-ccc integration", () => {
     cidLock: DEFAULT_TESTNET_CID_LOCK,
     cidLockDep: {
       outPoint: {
-        txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+        txHash: "0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb",
         index: 0,
       },
       depType: "code",

@@ -3,12 +3,15 @@ import { ccc } from "@ckb-ccc/core";
 import { buildCompletedIntentionTx, sendIntention, estimateIntentionCost } from "../src/index.js";
 import { signerSkippingSpentCells } from "../src/liveSigner.js";
 import {
+  DEFAULT_TESTNET_CID_LOCK,
   XUDT_AMOUNT_MAX,
   XUDT_CODE_HASH,
+  XUDT_TESTNET_TYPE_HASH,
   occupiedCapacity,
   toCkbScript,
 } from "../src/utils.js";
 import type { CidConfig } from "../src/types.js";
+import { knownXUdtInfo } from "./reclaim-fixture.js";
 
 // Mock config
 const mockConfig: CidConfig = {
@@ -18,7 +21,7 @@ const mockConfig: CidConfig = {
   },
   cidLockDep: {
     outPoint: {
-      txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+      txHash: "0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb",
       index: 0,
     },
     depType: "code",
@@ -32,7 +35,10 @@ function createMockSigner() {
     async getFeeRate() {
       return 1000n;
     },
-    async getKnownScript() {
+    async getKnownScript(script: ccc.KnownScript) {
+      if (script === ccc.KnownScript.XUdt) {
+        return knownXUdtInfo("data1");
+      }
       return { cellDeps: [] };
     },
     async getCellDeps() {
@@ -113,7 +119,7 @@ function createFundingSigner(opts: {
         return { cellDeps: [dep("0x" + "71".repeat(32))] };
       }
       if (script === ccc.KnownScript.XUdt) {
-        return { cellDeps: [dep("0x" + "72".repeat(32), "code")] };
+        return knownXUdtInfo("data1");
       }
       return { cellDeps: [] };
     },
@@ -445,6 +451,89 @@ describe("sendIntention validation", () => {
     }
   });
 
+  it("runs the live TYPE_ID CID check when cidLock.codeHash is uppercase", async () => {
+    const xUdt = {
+      typeScript: ccc.Script.from({
+        codeHash: XUDT_TESTNET_TYPE_HASH,
+        hashType: "type",
+        args: "0xbf906d29291d84b5f274a4388e19ef1875dfcdc7179f4a6e6992732f28cdf3dc",
+      }),
+      amount: 123_456_789n,
+    };
+    const uppercaseConfig: CidConfig = {
+      ...mockConfig,
+      cidLock: {
+        ...mockConfig.cidLock,
+        codeHash: DEFAULT_TESTNET_CID_LOCK.codeHash.toUpperCase().replace("0X", "0x"),
+      },
+    };
+    const signer = createMockSigner();
+    signer.client.getCellLive = vi.fn().mockResolvedValue(undefined);
+    signer.client.getKnownScript = vi.fn(async (script: ccc.KnownScript) => {
+      if (script === ccc.KnownScript.XUdt) {
+        return knownXUdtInfo("type");
+      }
+      return { cellDeps: [] };
+    });
+    await expect(
+      sendIntention(
+        signer,
+        uppercaseConfig,
+        "0x" + "42".repeat(32),
+        new Uint8Array(),
+        500_00000000n,
+        xUdt,
+      ),
+    ).rejects.toThrow("live CID code Cell");
+    expect(signer.client.getCellLive).toHaveBeenCalled();
+  });
+
+  it("rejects TYPE_ID xUDT when the client XUdt deployment is Data1-only", async () => {
+    const signer = createMockSigner();
+    const xUdtDep = knownXUdtInfo("data1");
+    const xUdt = {
+      typeScript: ccc.Script.from({
+        codeHash: XUDT_TESTNET_TYPE_HASH,
+        hashType: "type",
+        args: "0xbf906d29291d84b5f274a4388e19ef1875dfcdc7179f4a6e6992732f28cdf3dc",
+      }),
+      amount: 123_456_789n,
+    };
+    signer.client.getCellDeps = vi.fn(async () =>
+      xUdtDep.cellDeps.map((info) => ccc.CellDep.from(info.cellDep)),
+    );
+    signer.client.getCellLive = vi.fn(async (outPoint: ccc.OutPointLike) => {
+      const point = ccc.OutPoint.from(outPoint);
+      if (point.txHash === mockConfig.cidLockDep.outPoint.txHash) {
+        return {
+          cellOutput: {
+            type: {
+              hash: () => DEFAULT_TESTNET_CID_LOCK.codeHash,
+            },
+          },
+        };
+      }
+      return ccc.Cell.from({
+        outPoint: point,
+        cellOutput: {
+          capacity: 1000_00000000n,
+          lock: { codeHash: "0x" + "11".repeat(32), hashType: "type", args: "0x" },
+        },
+        outputData: "0x",
+      });
+    });
+    await expect(
+      sendIntention(
+        signer,
+        mockConfig,
+        "0x" + "42".repeat(32),
+        new Uint8Array(),
+        500_00000000n,
+        xUdt,
+      ),
+    ).rejects.toThrow("is not satisfied by this client's XUdt deployment");
+  });
+
   it("rejects xUDT with wrong code hash", async () => {
     const signer = createMockSigner();
     const processTypeHash = "0x" + "42".repeat(32);
@@ -654,7 +743,10 @@ describe("estimateIntentionCost boundary agrees with sendIntention", () => {
       async getFeeRate() {
         return 1000n;
       },
-      async getKnownScript() {
+      async getKnownScript(script: ccc.KnownScript) {
+        if (script === ccc.KnownScript.XUdt) {
+          return knownXUdtInfo("data1");
+        }
         return { cellDeps: [] };
       },
       async getCellDeps() {

@@ -40,6 +40,11 @@ const config: CidConfig = {
     },
     depType: "code",
   },
+  // Required for timeout checks and reclaim. Refresh after settlement.
+  processStateOutPoint: {
+    txHash: "0x...",
+    index: 0,
+  },
 };
 ```
 
@@ -142,7 +147,11 @@ The public testnet CID v0.1.5 migration kept `DEFAULT_TESTNET_CID_LOCK`.
 Use the live CID code outpoint shown above. When funding testnet Type xUDT
 with that identity, the SDK checks the direct code dep against the live
 TYPE_ID before estimation and sending. Refresh the outpoint after migration.
-CCC's public testnet XUdt entry supplies the token code dep.
+The SDK attaches the xUDT code dep only when the token script's `codeHash`
+and `hashType` match the client's `KnownScript.XUdt` deployment: CCC public
+testnet clients expose the TYPE_ID xUDT, and public mainnet clients expose
+Data1. A Data1 token on a testnet client, or a TYPE_ID token on a mainnet
+client, is rejected instead of attaching the other network's dep.
 
 ### 3. Find Intentions by Process
 
@@ -187,13 +196,14 @@ console.log(`Found ${myIntentions.length} Intentions for user`);
 
 ### 5. Check Timeout and Reclaim
 
-For Process-defined timeouts, set `config.processStateOutPoint` to the
-current live State Cell's `{ txHash, index }`. Refresh it after settlement.
-The SDK verifies its type script hash against the Intention, reads the first
-Molecule field as `timeout_blocks` and includes that Cell as a dependency
-when estimating and reclaiming. The four testnet markets default to 25 blocks.
-Type xUDT requires this setting. For legacy Data1 and CKB clients without
-a State reference the fixed 10,800-block check remains available.
+Set `config.processStateOutPoint` to the current live State Cell's
+`{ txHash, index }`. Refresh it after settlement. CID v0.1.5 `timeout_burn`
+always reads `timeout_blocks` from that matching Process state CellDep.
+The SDK verifies the State type script hash against the Intention, reads the
+first Molecule field as `timeout_blocks` and includes that Cell as a
+dependency when checking, estimating and reclaiming CKB, Data1 and TYPE_ID
+Intentions. The four testnet markets default to 25 blocks. Timeout checks
+and reclaim require this setting.
 
 ```typescript
 import {
@@ -227,7 +237,7 @@ if (intention.status === "unknown") {
 
 // Only live Intentions can be reclaimed
 if (intention.status === "live") {
-  // Check the configured timeout
+  // Check the Process-defined timeout from the live State Cell
   const canReclaim = await isTimeoutReached(client, intention, config);
   if (canReclaim) {
     console.log("Timeout reached, reclaiming...");
@@ -313,7 +323,7 @@ functions `sendIntention` and `reclaimTimeout` each build a fresh transaction.
 - `findIntentionsByProcess(client, config, processTypeHash, limit?)`: Find Intentions by Process type-script hash. Status is IntentionStatus `"live"` or `"pending"` (aligned with `getIntention` for collectable / just-sent cells); creating txs with CCC status `"rejected"`, `"unknown"`, or other non-collectable values are omitted. `"live"` candidates are confirmed with `getCellLive` so spent CCC-cache entries are skipped.
 - `findIntentionsByUser(client, config, userLock, limit?)`: Find Intentions by User Lock (same status rules as `findIntentionsByProcess`).
 - `getIntention(client, config, txHash, index)`: Get a specific Intention cell. Returns `null` for non-CID locks, invalid output indexes, or non-collectable creating-tx CCC statuses (`"rejected"`, `"unknown"`, etc.); throws on malformed CID args.
-- `isTimeoutReached(client, intentionCell, config?)`: Check if timeout has been reached
+- `isTimeoutReached(client, intentionCell, config?)`: Check if timeout has been reached. Requires `config.processStateOutPoint` once the creating transaction is confirmed.
 
 ### Timeout Functions
 
@@ -362,7 +372,7 @@ This SDK handles **user-side operations**: sending Intentions and reclaiming tim
 
 - **Protocol Repo**: [CKBCID/ckb-common-intention-dispatcher](https://github.com/CKBCID/ckb-common-intention-dispatcher)
 - **Lock Args Format**: `process_type_hash[32] || molecule(CidEntry { version, user_lock, payload })`
-- **Timeout** depends on the Process State (legacy fallback 10,800 blocks).
+- **Timeout** is the Process State's `timeout_blocks` field. Timeout checks and reclaim require the live Process state CellDep.
 - **Max Refund Fee**: 1,000,000 shannons (0.01 CKB)
 
 ## Development

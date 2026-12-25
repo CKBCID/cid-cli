@@ -11,6 +11,7 @@ import {
   signerSkippingSpentCells,
 } from "./liveSigner.js";
 import {
+  addMatchingXUdtCellDep,
   fromCkbScript,
   isStandardXUdt,
   occupiedCapacity,
@@ -44,7 +45,7 @@ const INTENTION_NOT_LIVE_ERROR =
  * Protocol rules for timeout_burn:
  * - User Lock must appear in inputs (user signature required)
  * - No matching Process pair in the transaction
- * - Judge height - pack height >= the Process timeout (legacy default 10800)
+ * - Judge height - pack height >= the Process timeout from the live State Cell
  * - Exact capacity and token refund to User Lock
  *
  * @param signer - CCC Signer instance (must control the User Lock)
@@ -81,7 +82,7 @@ export async function reclaimTimeout(
 /**
  * Prepare the same timeout_burn transaction as `reclaimTimeout` without signing
  * or broadcasting. The signer must control the embedded User Lock.
- * Provide the current `config.processStateOutPoint` for Process-defined timeouts.
+ * `config.processStateOutPoint` must point at the current live Process State Cell.
  * Checks the live Intention and its confirmation height, then returns the exact
  * refund with the required headers, script dependencies and fee inputs.
  * Use `estimateTimeoutReclaimFee` for a quote before the timeout is reached.
@@ -122,10 +123,6 @@ export async function buildTimeoutReclaimTx(
       );
     }
   };
-  // Preserve the early rejection for legacy callers without fetching a live cell.
-  if (!config.processStateOutPoint) {
-    checkTimeout((await resolveTimeout(client, intentionCell, config)).blocks);
-  }
 
   // 2. Resolve the live Intention (capacity/assets/UL) and verify signer control.
   // A stale/caller-constructed summary is not proof of ownership or refund shape.
@@ -143,8 +140,8 @@ export async function buildTimeoutReclaimTx(
     client,
     config,
     liveIntention,
-    extraCellDeps,
     timeout.dep,
+    extraCellDeps,
   );
 
   // Pack header: block that currently confirms the Intention
@@ -406,8 +403,8 @@ async function buildTimeoutReclaimSkeleton(
   client: ccc.Client,
   config: CidConfig,
   liveIntention: IntentionCell,
+  stateDep: ccc.CellDep,
   extraCellDeps?: ccc.CellDepLike[],
-  stateDep?: ccc.CellDep,
 ): Promise<ccc.Transaction> {
   const userLock = fromCkbScript(liveIntention.userLock);
 
@@ -441,11 +438,11 @@ async function buildTimeoutReclaimSkeleton(
     }),
   );
 
-  if (stateDep) tx.addCellDeps(stateDep);
+  tx.addCellDeps(stateDep);
 
-  // xUDT dep if present
+  // xUDT dep if present — match the token script, not the client's default XUdt.
   if (liveIntention.xUdt && isStandardXUdt(liveIntention.xUdt.typeScript)) {
-    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+    await addMatchingXUdtCellDep(tx, client, liveIntention.xUdt.typeScript);
   }
 
   // Secp256k1Blake160 dep by default (most common user lock)
@@ -496,8 +493,8 @@ export async function estimateTimeoutReclaimFee(
     client,
     config,
     liveIntention,
-    extraCellDeps,
     (await resolveTimeout(client, liveIntention, config)).dep,
+    extraCellDeps,
   );
 
   // Header deps are fixed-size; placeholders match real pack+judge hash length

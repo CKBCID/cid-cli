@@ -20,13 +20,17 @@ import {
 import {
   addMockFeeInput,
   feeCell,
+  FIXTURE_PROCESS_STATE_OUT_POINT,
   intentionOnChain,
+  isProcessStateOutPoint,
+  mockLiveProcessState,
 } from "./reclaim-fixture.js";
 
 const hash = (byte: string) => `0x${byte.repeat(32)}` as const;
 const config: CidConfig = {
   cidLock: DEFAULT_TESTNET_CID_LOCK,
   cidLockDep: { outPoint: { txHash: hash("22"), index: 0 }, depType: "code" },
+  processStateOutPoint: FIXTURE_PROCESS_STATE_OUT_POINT,
 };
 const intention: IntentionCell = {
   cell: {} as ccc.Cell,
@@ -186,7 +190,12 @@ describe("review regressions (assets / confirmed reclaims)", () => {
       getHeaderByNumberNoCache: vi.fn(async (n: bigint) =>
         n === pack.number ? pack : tip,
       ),
-      getCellLive: vi.fn().mockResolvedValue(live),
+      getCellLive: vi.fn(async (outPoint: ccc.OutPointLike) => {
+        if (isProcessStateOutPoint(ccc.OutPoint.from(outPoint))) {
+          return mockLiveProcessState(intention.processTypeHash);
+        }
+        return live;
+      }),
       getCell: vi.fn(async (outPoint: ccc.OutPointLike) => {
         const point = ccc.OutPoint.from(outPoint);
         if (point.eq(ccc.OutPoint.from(intention.outPoint))) {
@@ -228,7 +237,12 @@ describe("review regressions (assets / confirmed reclaims)", () => {
 
   it("rechecks liveness and never sends for a spent Intention", async () => {
     const { client, signer, sendTransaction } = reclaimFixture();
-    client.getCellLive.mockResolvedValue(undefined);
+    client.getCellLive.mockImplementation(async (outPoint: ccc.OutPointLike) => {
+      if (isProcessStateOutPoint(ccc.OutPoint.from(outPoint))) {
+        return mockLiveProcessState(intention.processTypeHash);
+      }
+      return undefined;
+    });
     await expect(reclaimTimeout(signer, config, intention)).rejects.toThrow(
       /no longer live|not a live Intention/i,
     );
@@ -260,7 +274,12 @@ describe("review regressions (assets / confirmed reclaims)", () => {
       ...intention,
       outPoint: { txHash: lowercaseHash, index: 0 },
     });
-    client.getCellLive.mockResolvedValue(liveLower);
+    client.getCellLive.mockImplementation(async (outPoint: ccc.OutPointLike) => {
+      if (isProcessStateOutPoint(ccc.OutPoint.from(outPoint))) {
+        return mockLiveProcessState(intention.processTypeHash);
+      }
+      return liveLower;
+    });
     client.getCell.mockImplementation(async (outPoint: ccc.OutPointLike) => {
       const point = ccc.OutPoint.from(outPoint);
       if (point.txHash.toLowerCase() === lowercaseHash) {
@@ -278,7 +297,12 @@ describe("review regressions (assets / confirmed reclaims)", () => {
       ...intention,
       outPoint: { txHash: hash("bb"), index: 0 },
     });
-    client.getCellLive.mockResolvedValue(otherLive);
+    client.getCellLive.mockImplementation(async (outPoint: ccc.OutPointLike) => {
+      if (isProcessStateOutPoint(ccc.OutPoint.from(outPoint))) {
+        return mockLiveProcessState(intention.processTypeHash);
+      }
+      return otherLive;
+    });
     await expect(
       reclaimTimeout(signer, config, upperIntention),
     ).rejects.toThrow(/outpoint does not match/i);
@@ -291,7 +315,7 @@ describe("review regressions (assets / confirmed reclaims)", () => {
       blockNumber: 1000n,
     });
     await expect(
-      isTimeoutReached(client as unknown as ccc.Client, intention),
+      isTimeoutReached(client as unknown as ccc.Client, intention, config),
     ).resolves.toBe(false);
     expect(sendTransaction).not.toHaveBeenCalled();
   });

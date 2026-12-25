@@ -42,7 +42,11 @@ export interface CidConfig {
    * Cell dep for the CID code cell (required for tx building).
    */
   cidLockDep: CidLockDepConfig;
-  /** Current State Cell for Process-defined timeout checks and reclaim transactions. */
+  /**
+   * Current live Process State Cell. Required for timeout checks, fee estimates
+   * and timeout_burn reclaim against CID, which reads `timeout_blocks` from this
+   * CellDep.
+   */
   processStateOutPoint?: OutPointLike;
 }
 

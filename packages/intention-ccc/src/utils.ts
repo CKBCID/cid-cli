@@ -144,6 +144,37 @@ export function isStandardXUdt(typeScript: ccc.ScriptLike): boolean {
 }
 
 /**
+ * Attach the xUDT code dep for `typeScript`.
+ *
+ * CCC `KnownScript.XUdt` is network-specific: public testnet clients expose the
+ * TYPE_ID deployment, while public mainnet clients expose Data1. Using that
+ * known script blindly attaches the wrong dep when the token identity differs.
+ * Require the client's XUdt `codeHash`/`hashType` to match the token script.
+ */
+export async function addMatchingXUdtCellDep(
+  tx: ccc.Transaction,
+  client: ccc.Client,
+  typeScript: ccc.ScriptLike,
+): Promise<void> {
+  const script = ccc.Script.from(typeScript);
+  if (!isStandardXUdt(script)) {
+    throw new Error(
+      `xUDT Intention must use official xUDT code hash ${XUDT_CODE_HASH} with hash_type data1 or testnet ${XUDT_TESTNET_TYPE_HASH} with hash_type type`,
+    );
+  }
+  const known = await client.getKnownScript(ccc.KnownScript.XUdt);
+  if (
+    known.codeHash.toLowerCase() !== script.codeHash.toLowerCase() ||
+    known.hashType !== script.hashType
+  ) {
+    throw new Error(
+      `xUDT type script ${script.codeHash} (${script.hashType}) does not match this client's XUdt deployment ${known.codeHash} (${known.hashType})`,
+    );
+  }
+  await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+}
+
+/**
  * Minimum nonzero xUDT amount accepted when creating or encoding Intention amounts.
  */
 export const XUDT_AMOUNT_MIN = 1n;

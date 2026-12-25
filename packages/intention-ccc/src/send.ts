@@ -10,6 +10,7 @@ import {
   signerSkippingSpentCells,
 } from "./liveSigner.js";
 import {
+  addMatchingXUdtCellDep,
   assertXUdtAmount,
   decodeXUdtAmount,
   encodeXUdtAmount,
@@ -103,7 +104,8 @@ async function buildValidatedIntentionOutput(
     // while its live code outpoint changes across releases.
     if (
       xudtScript.hashType === "type" &&
-      intentionLock.codeHash === DEFAULT_TESTNET_CID_LOCK.codeHash
+      intentionLock.codeHash.toLowerCase() ===
+        DEFAULT_TESTNET_CID_LOCK.codeHash.toLowerCase()
     ) {
       const dep = config.cidLockDep;
       const code = dep.depType === "code"
@@ -193,9 +195,9 @@ export async function buildCompletedIntentionTx(
     }),
   );
 
-  // xUDT cell dep if needed
+  // xUDT cell dep if needed — match the token script, not the client's default XUdt.
   if (xUdt) {
-    await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.XUdt);
+    await addMatchingXUdtCellDep(tx, client, xUdt.typeScript);
   }
 
   // Complete inputs / change / fee (prepareTransaction adds lock deps + witnesses).

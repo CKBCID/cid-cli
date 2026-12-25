@@ -4,6 +4,12 @@ import { createCidArgs, encodeCidArgs } from "@ckb-cid/intention";
 import { reclaimTimeout, estimateTimeoutReclaimFee } from "../src/timeout.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
 import { encodeXUdtAmountRaw, fromCkbScript, occupiedCapacity, toCkbScript } from "../src/utils.js";
+import {
+  FIXTURE_PROCESS_STATE_OUT_POINT,
+  isProcessStateOutPoint,
+  knownXUdtInfo,
+  mockLiveProcessState,
+} from "./reclaim-fixture.js";
 
 // Mock config
 const mockConfig: CidConfig = {
@@ -13,11 +19,12 @@ const mockConfig: CidConfig = {
   },
   cidLockDep: {
     outPoint: {
-      txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+      txHash: "0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb",
       index: 0,
     },
     depType: "code",
   },
+  processStateOutPoint: FIXTURE_PROCESS_STATE_OUT_POINT,
 };
 
 /** Shared helpers for reclaimTimeout mocks that need User Lock fee inputs. */
@@ -110,6 +117,9 @@ function attachReclaimCellMocks(
   client.getCellLive = async (outPoint: { txHash: string; index: number | bigint }) => {
     if (spent.has(outKey(outPoint.txHash, outPoint.index))) {
       return undefined;
+    }
+    if (isProcessStateOutPoint(outPoint)) {
+      return mockLiveProcessState(intention.processTypeHash);
     }
     const index = Number(outPoint.index);
     if (
@@ -248,7 +258,7 @@ describe("reclaimTimeout header deps", () => {
     expect(result.txHash).toBe("0x" + "bb".repeat(32));
   });
 
-  it("rejects timeout before TIMEOUT_BLOCKS", async () => {
+  it("rejects timeout before the Process timeout_blocks", async () => {
     const packHeight = 1000n;
     const judgeHeight = 11000n; // Only 10000 blocks (< 10800 required)
 
@@ -269,21 +279,24 @@ describe("reclaimTimeout header deps", () => {
       status: "live",
     };
 
-    const mockClient = {
-      addressPrefix: "ckt",
-      async getTransaction() {
-        return {
-          status: "committed",
-          transaction: ccc.Transaction.from({}),
-          blockNumber: packHeight,
-        };
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getTransaction() {
+          return {
+            status: "committed",
+            transaction: ccc.Transaction.from({}),
+            blockNumber: packHeight,
+          };
+        },
+        async getTipHeader() {
+          return {
+            number: judgeHeight,
+          };
+        },
       },
-      async getTipHeader() {
-        return {
-          number: judgeHeight,
-        };
-      },
-    } as unknown as ccc.Client;
+      mockIntention,
+    ) as unknown as ccc.Client;
 
     const mockSigner = {
       client: mockClient,
@@ -301,6 +314,51 @@ describe("reclaimTimeout header deps", () => {
     await expect(
       reclaimTimeout(mockSigner, mockConfig, mockIntention),
     ).rejects.toThrow("Timeout not reached");
+  });
+
+  it("requires processStateOutPoint for CKB timeout reclaim", async () => {
+    const mockIntention: IntentionCell = {
+      cell: {} as ccc.Cell,
+      outPoint: {
+        txHash: "0x" + "aa".repeat(32),
+        index: 0,
+      },
+      processTypeHash: "0x" + "42".repeat(32),
+      userLock: {
+        codeHash: "0x" + "11".repeat(32),
+        hashType: 1,
+        args: new Uint8Array([0xaa, 0xbb]),
+      },
+      payload: new Uint8Array([1, 2, 3, 4]),
+      capacity: 100_000_000_000n,
+      status: "live",
+    };
+    const mockClient = attachReclaimCellMocks(
+      {
+        addressPrefix: "ckt",
+        async getTransaction() {
+          return {
+            status: "committed",
+            transaction: ccc.Transaction.from({}),
+            blockNumber: 1000n,
+          };
+        },
+        async getTipHeader() {
+          return { number: 12000n, hash: "0x" + "ff".repeat(32) };
+        },
+      },
+      mockIntention,
+    ) as unknown as ccc.Client;
+    const mockSigner = {
+      client: mockClient,
+      async getRecommendedAddressObj() {
+        return { script: userLockScriptFrom(mockIntention) };
+      },
+    } as unknown as ccc.Signer;
+    const { processStateOutPoint: _, ...withoutState } = mockConfig;
+    await expect(
+      reclaimTimeout(mockSigner, withoutState, mockIntention),
+    ).rejects.toThrow("processStateOutPoint");
   });
 
   it("includes extraCellDeps in transaction", async () => {
@@ -1296,7 +1354,7 @@ describe("estimateTimeoutReclaimFee", () => {
           return { cellDeps: [dep("0x" + "71".repeat(32))] };
         }
         if (script === ccc.KnownScript.XUdt) {
-          return { cellDeps: [dep("0x" + "72".repeat(32), "code")] };
+          return knownXUdtInfo("data1");
         }
         if (script === ccc.KnownScript.AnyoneCanPay) {
           return {

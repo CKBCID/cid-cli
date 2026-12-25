@@ -1,10 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
-import { sendIntention } from "../src/send.js";
-import { reclaimTimeout } from "../src/timeout.js";
+import { decodeIntentionCell, isTimeoutReached } from "../src/query.js";
+import {
+  buildCompletedIntentionTx,
+  buildTimeoutReclaimTx,
+  estimateTimeoutReclaimFee,
+  reclaimTimeout,
+  sendIntention,
+} from "../src/index.js";
 import { XUDT_CODE_HASH, fromCkbScript } from "../src/utils.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
 import { feeCell as makeFeeCell, intentionOnChain } from "./reclaim-fixture.js";
+
+const testnetCode = "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb";
+const assets = [
+  { symbol: "Data1", script: ccc.Script.from({ codeHash: XUDT_CODE_HASH, hashType: "data1", args: "0x1234" }) },
+  ...[
+    ["DOSOPEOPLE", "0xbf906d29291d84b5f274a4388e19ef1875dfcdc7179f4a6e6992732f28cdf3dc", "0xc4949ac9b3b322e1b35e87848e8013f69818d7a487bf0e135fc8cb94ba01d9d4"],
+    ["STT", "0xa64698de85da2d94cad8853f32e085a53f6bb8e30d1da91ffb9f6d052f132585", "0xd7532c00fd0928bd9c9132e16d827de036d38148319bc2bf47447eb70d39037f"],
+    ["BTTT", "0x7f4417b26f803ed049dc1d8cff0d244bad45852fc20ce9282317461f7adcf68d", "0x4836629b460364887cfe2286e8b02b4a8c7f4ad8e5643faea9de89f49449cb6c"],
+    ["ABC", "0xc8dad273c2551fcabe9a9a2840daa7a2d858b7b591f1a666596a8e2571da0d7a", "0xc6c701cc09545cff87294c900f8a8d5e5ca02ab4ab6fa407c3338042df03ec0a"],
+  ].map(([symbol, args, hash]) => ({
+    symbol,
+    hash,
+    script: ccc.Script.from({ codeHash: testnetCode, hashType: "type", args }),
+  })),
+];
 
 const mockConfig: CidConfig = {
   cidLock: {
@@ -13,7 +34,7 @@ const mockConfig: CidConfig = {
   },
   cidLockDep: {
     outPoint: {
-      txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73",
+      txHash: "0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb",
       index: 0,
     },
     depType: "code",
@@ -68,11 +89,29 @@ function withUserLockFeeCells(
  */
 describe("Real transaction assembly", () => {
   describe("sendIntention xUDT change output", () => {
-    it("creates UDT change output when inputs > outputs", async () => {
+    it.each(assets)("sends, decodes and returns change for $symbol", async (asset) => {
       let capturedTx: ccc.Transaction | undefined;
       
       const mockClient = {
         addressPrefix: "ckt",
+        async getCellLive(point: ccc.OutPointLike) {
+          const outPoint = ccc.OutPoint.from(point);
+          expect(outPoint.txHash).toBe("0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb");
+          expect(outPoint.index).toBe(0n);
+          return ccc.Cell.from({
+            outPoint,
+            cellOutput: {
+              capacity: 90000_00000000n,
+              lock: { ...mockConfig.cidLock, args: "0x" },
+              type: {
+                codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
+                hashType: "type",
+                args: "0xdfe0a1416c7373e8aaae5257445e940b6ff08e9cbc62ebca8541d28997370f25",
+              },
+            },
+            outputData: "0x",
+          });
+        },
         async getFeeRate() {
           return 1000n;
         },
@@ -95,11 +134,8 @@ describe("Real transaction assembly", () => {
         },
       } as unknown as ccc.Signer;
 
-      const xudtType = ccc.Script.from({
-        codeHash: XUDT_CODE_HASH,
-        hashType: "data1",
-        args: "0x1234",
-      });
+      const xudtType = asset.script;
+      if ("hash" in asset) expect(xudtType.hash()).toBe(asset.hash);
 
       // Spy on transaction methods to simulate UDT collection
       vi.spyOn(ccc.Transaction.prototype, "addCellDepsOfKnownScripts").mockResolvedValue();
@@ -119,18 +155,30 @@ describe("Real transaction assembly", () => {
         amount: 1000000n, // Need 1M
       };
 
-      await sendIntention(
+      const args = [
         mockSigner,
         mockConfig,
-        "0x" + "42".repeat(32),
+        "0xaa550aa78a4fc20d91beccf43069edbe0cd487188996e6c9c224fc7798796c16",
         new Uint8Array([1, 2, 3, 4]),
         250_00000000n,
         xUdt,
-      );
-
-      // Verify transaction was captured
-      expect(capturedTx).toBeDefined();
+      ] as const;
+      const unsigned = await buildCompletedIntentionTx(...args);
+      expect(capturedTx).toBeUndefined();
+      await sendIntention(...args);
+      expect(capturedTx!.toBytes()).toEqual(unsigned.toBytes());
       
+      const live = ccc.Cell.from({
+        cellOutput: capturedTx!.outputs[0],
+        outputData: capturedTx!.outputsData[0],
+        outPoint: { txHash: "0x" + "aa".repeat(32), index: 0 },
+      });
+      const decoded = await decodeIntentionCell(mockClient, live, "live");
+      expect(decoded.xUdt?.typeScript.eq(xudtType)).toBe(true);
+      expect(decoded.xUdt?.amount).toBe(xUdt.amount);
+      expect(decoded.processTypeHash).toBe("0xaa550aa78a4fc20d91beccf43069edbe0cd487188996e6c9c224fc7798796c16");
+      expect(capturedTx!.cellDeps[0].outPoint.txHash).toBe(mockConfig.cidLockDep.outPoint.txHash);
+
       // Verify UDT outputs: should have Intention (1M) + change (1M)
       const udtOutputs = capturedTx!.outputs.filter((o) => 
         o.type && ccc.Script.from(o.type).eq(xudtType)
@@ -248,11 +296,23 @@ describe("Real transaction assembly", () => {
       expect(refundOutput.capacity).toBe(250_00000000n); // Exact refund
     });
 
-    it("creates xUDT refund with exact amount", async () => {
+    it.each(assets)("returns the exact $symbol script and amount on timeout", async ({ script }) => {
       let capturedTx: ccc.Transaction | undefined;
       const packHeight = 1000n;
-      const judgeHeight = 12000n;
-      const udtAmount = 1000000n;
+      const typed = script.hashType === "type";
+      let judgeHeight = typed ? packHeight + 24n : 12000n;
+      const stateType = ccc.Script.from({
+        codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944",
+        hashType: "type",
+        args: "0x" + "12".repeat(32),
+      });
+      const state = ccc.Cell.from({
+        outPoint: { txHash: "0x" + "cd".repeat(32), index: 1 },
+        cellOutput: { capacity: 900_00000000n, lock: { ...mockConfig.cidLock, args: "0x" }, type: stateType },
+        outputData: "0x10000000080000001900000000000000", // timeout_blocks = 25
+      });
+      const config = typed ? { ...mockConfig, processStateOutPoint: state.outPoint } : mockConfig;
+      const udtAmount = 123_456_789n;
 
       const mockIntention: IntentionCell = {
         cell: {} as ccc.Cell,
@@ -260,7 +320,7 @@ describe("Real transaction assembly", () => {
           txHash: "0x" + "aa".repeat(32),
           index: 0,
         },
-        processTypeHash: "0x" + "42".repeat(32),
+        processTypeHash: stateType.hash(),
         userLock: {
           codeHash: "0x" + "11".repeat(32),
           hashType: 1,
@@ -269,11 +329,7 @@ describe("Real transaction assembly", () => {
         payload: new Uint8Array([1, 2, 3, 4]),
         capacity: 250_00000000n,
         xUdt: {
-          typeScript: ccc.Script.from({
-            codeHash: XUDT_CODE_HASH,
-            hashType: "data1",
-            args: "0x1234",
-          }),
+          typeScript: script,
           amount: udtAmount,
         },
         status: "live",
@@ -313,6 +369,12 @@ describe("Real transaction assembly", () => {
         mockIntention,
       ) as unknown as ccc.Client;
 
+      if (typed) {
+        const live = mockClient.getCellLive.bind(mockClient);
+        mockClient.getCellLive = async (point, ...args) =>
+          state.outPoint.eq(ccc.OutPoint.from(point)) ? state : live(point, ...args);
+      }
+
       const mockSigner = {
         client: mockClient,
         async getRecommendedAddressObj() {
@@ -334,10 +396,52 @@ describe("Real transaction assembly", () => {
       vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockResolvedValue(1);
       vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue();
 
-      await reclaimTimeout(mockSigner, mockConfig, mockIntention);
+      if (typed) {
+        await expect(reclaimTimeout(mockSigner, mockConfig, mockIntention)).rejects.toThrow("processStateOutPoint");
+        const unrelated = { ...mockIntention, processTypeHash: "0x" + "44".repeat(32) };
+        await expect(isTimeoutReached(mockClient, unrelated, config)).rejects.toThrow("Process state");
+        expect(await isTimeoutReached(mockClient, mockIntention, config)).toBe(false);
+        const getFee = vi.spyOn(ccc.Transaction.prototype, "getFee")
+          .mockImplementationOnce(async function (this: ccc.Transaction) {
+            expect(this.cellDeps.some((dep) =>
+              dep.depType === "code" && dep.outPoint.eq(state.outPoint)
+            )).toBe(true);
+            return 1200n;
+          });
+        try {
+          expect(await estimateTimeoutReclaimFee(mockSigner, config, mockIntention)).toBe(1200n);
+        } finally {
+          getFee.mockRestore();
+        }
+        await expect(buildTimeoutReclaimTx(mockSigner, config, mockIntention)).rejects.toThrow("need 25 blocks");
+        await expect(reclaimTimeout(mockSigner, config, mockIntention)).rejects.toThrow("need 25 blocks");
+        expect(capturedTx).toBeUndefined();
+        judgeHeight++;
+        expect(await isTimeoutReached(mockClient, mockIntention, config)).toBe(true);
+      }
+      const sign = vi.fn();
+      Object.assign(mockSigner, { signTransaction: sign });
+      const extraDep = ccc.CellDep.from({
+        outPoint: { txHash: "0x" + "ab".repeat(32), index: 0 },
+        depType: "code",
+      });
+      const options = { feeRate: 2000n, extraCellDeps: [extraDep] };
+      const unsigned = await buildTimeoutReclaimTx(mockSigner, config, mockIntention, options);
+      expect(sign).not.toHaveBeenCalled();
+      expect(capturedTx).toBeUndefined();
+      expect(unsigned.cellDeps.some((dep) => dep.outPoint.eq(extraDep.outPoint))).toBe(true);
+      expect(unsigned.headerDeps).toEqual(["0x" + "aa".repeat(32), "0x" + "ff".repeat(32)]);
+
+      const result = await reclaimTimeout(mockSigner, config, mockIntention, options);
+      expect(result.txHash).toBe("0x" + "bb".repeat(32));
+      expect(capturedTx!.toBytes()).toEqual(unsigned.toBytes());
+      expect(capturedTx!.cellDeps.some((dep) =>
+        dep.depType === "code" && dep.outPoint.eq(state.outPoint)
+      )).toBe(typed);
 
       // Verify xUDT refund
       expect(capturedTx).toBeDefined();
+      expect(capturedTx!.outputs[0].type?.eq(script)).toBe(true);
       const refundData = capturedTx!.outputsData[0];
       const dataBytes = ccc.bytesFrom(refundData);
       

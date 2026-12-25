@@ -48,7 +48,7 @@ export interface GlobalOpts {
 const DEFAULT_TESTNET_RPC = "https://testnet.ckb.dev/rpc";
 const DEFAULT_MAINNET_RPC = "https://mainnet.ckb.dev/rpc";
 
-/** Published CID v0.1.4 testnet Type ID (code cell identity). */
+/** Public testnet CID TYPE_ID, preserved across the v0.1.5 migration. */
 export const DEFAULT_TESTNET_CID_LOCK: ScriptConfig = {
   codeHash: "0xf3f8a56c2594030f99f05b09ff1b6a1b07e6e07ed04309c1c4e246561faad326",
   hashType: "type",
@@ -222,7 +222,7 @@ cidLock:
 
 # Optional: live CID code cell for cell_deps when building txs
 cidLockDep:
-  txHash: "0x48ee645be85d43c1b531b43c857c2792ea275c471df58a51066e0adddf7a9e73"
+  txHash: "0xaf8b5f1097dcbd4686156ffad14f68827d2423e1c8d187ba193627141aab98fb"
   index: 0
 
 # Required for intention encode/send — Process state cell TYPE_ID script hash.

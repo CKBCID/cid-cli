@@ -130,14 +130,16 @@ export function occupiedCapacity(
  */
 export const XUDT_CODE_HASH = "0x50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95";
 
-/**
- * Check if a type script is standard xUDT (official code hash with data1).
- */
+/** TYPE_ID script hash of the CKB testnet xUDT code Cell. */
+export const XUDT_TESTNET_TYPE_HASH = "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb";
+
+/** Match CID's deployment identities. Individual token policy belongs to the Process. */
 export function isStandardXUdt(typeScript: ccc.ScriptLike): boolean {
   const script = ccc.Script.from(typeScript);
+  const code = script.codeHash.toLowerCase();
   return (
-    script.codeHash.toLowerCase() === XUDT_CODE_HASH.toLowerCase() &&
-    script.hashType === "data1"
+    (script.hashType === "data1" && code === XUDT_CODE_HASH) ||
+    (script.hashType === "type" && code === XUDT_TESTNET_TYPE_HASH)
   );
 }
 

@@ -1,6 +1,6 @@
 import { ccc } from "@ckb-ccc/core";
 import { getCommittedCreatingConfirmation } from "./creatingTx.js";
-import { decodeIntentionCell, isCidIntentionLock } from "./query.js";
+import { decodeIntentionCell, isCidIntentionLock, resolveTimeout } from "./query.js";
 import type {
   CidConfig,
   IntentionCell,
@@ -11,7 +11,6 @@ import {
   signerSkippingSpentCells,
 } from "./liveSigner.js";
 import {
-  TIMEOUT_BLOCKS,
   fromCkbScript,
   isStandardXUdt,
   occupiedCapacity,
@@ -45,7 +44,7 @@ const INTENTION_NOT_LIVE_ERROR =
  * Protocol rules for timeout_burn:
  * - User Lock must appear in inputs (user signature required)
  * - No matching Process pair in the transaction
- * - Judge height - pack height >= TIMEOUT_BLOCKS (10800)
+ * - Judge height - pack height >= the Process timeout (legacy default 10800)
  * - Exact capacity and token refund to User Lock
  *
  * @param signer - CCC Signer instance (must control the User Lock)
@@ -75,6 +74,24 @@ export async function reclaimTimeout(
   intentionCell: IntentionCell,
   options?: TimeoutReclaimOptions,
 ): Promise<TimeoutReclaimResult> {
+  const tx = await buildTimeoutReclaimTx(signer, config, intentionCell, options);
+  return { txHash: await signer.sendTransaction(tx) };
+}
+
+/**
+ * Prepare the same timeout_burn transaction as `reclaimTimeout` without signing
+ * or broadcasting. The signer must control the embedded User Lock.
+ * Provide the current `config.processStateOutPoint` for Process-defined timeouts.
+ * Checks the live Intention and its confirmation height, then returns the exact
+ * refund with the required headers, script dependencies and fee inputs.
+ * Use `estimateTimeoutReclaimFee` for a quote before the timeout is reached.
+ */
+export async function buildTimeoutReclaimTx(
+  signer: ccc.Signer,
+  config: CidConfig,
+  intentionCell: IntentionCell,
+  options?: TimeoutReclaimOptions,
+): Promise<ccc.Transaction> {
   const { feeRate, extraCellDeps } = options ?? {};
   const client = signer.client;
 
@@ -98,10 +115,16 @@ export async function reclaimTimeout(
   const tipHeader = await client.getTipHeader();
   const judgeHeight = tipHeader.number;
 
-  if (judgeHeight - packHeight < TIMEOUT_BLOCKS) {
-    throw new Error(
-      `Timeout not reached: judge=${judgeHeight}, pack=${packHeight}, need ${TIMEOUT_BLOCKS} blocks`,
-    );
+  const checkTimeout = (blocks: bigint) => {
+    if (judgeHeight - packHeight < blocks) {
+      throw new Error(
+        `Timeout not reached: judge=${judgeHeight}, pack=${packHeight}, need ${blocks} blocks`,
+      );
+    }
+  };
+  // Preserve the early rejection for legacy callers without fetching a live cell.
+  if (!config.processStateOutPoint) {
+    checkTimeout((await resolveTimeout(client, intentionCell, config)).blocks);
   }
 
   // 2. Resolve the live Intention (capacity/assets/UL) and verify signer control.
@@ -111,6 +134,8 @@ export async function reclaimTimeout(
     config,
     intentionCell,
   );
+  const timeout = await resolveTimeout(client, liveIntention, config);
+  checkTimeout(timeout.blocks);
   const userLock = await requireSignerControlsUserLock(signer, liveIntention);
 
   // 3-6. Build timeout reclaim transaction from the live cell
@@ -119,6 +144,7 @@ export async function reclaimTimeout(
     config,
     liveIntention,
     extraCellDeps,
+    timeout.dep,
   );
 
   // Pack header: block that currently confirms the Intention
@@ -145,13 +171,7 @@ export async function reclaimTimeout(
   tx.headerDeps.push(tipHeader.hash);
 
   await completeTimeoutReclaimFee(tx, signer, userLock, feeRate);
-
-  // Sign and send
-  const txHash = await signer.sendTransaction(tx);
-
-  return {
-    txHash,
-  };
+  return tx;
 }
 
 async function requireSignerControlsUserLock(
@@ -387,6 +407,7 @@ async function buildTimeoutReclaimSkeleton(
   config: CidConfig,
   liveIntention: IntentionCell,
   extraCellDeps?: ccc.CellDepLike[],
+  stateDep?: ccc.CellDep,
 ): Promise<ccc.Transaction> {
   const userLock = fromCkbScript(liveIntention.userLock);
 
@@ -419,6 +440,8 @@ async function buildTimeoutReclaimSkeleton(
       depType: config.cidLockDep.depType,
     }),
   );
+
+  if (stateDep) tx.addCellDeps(stateDep);
 
   // xUDT dep if present
   if (liveIntention.xUdt && isStandardXUdt(liveIntention.xUdt.typeScript)) {
@@ -474,6 +497,7 @@ export async function estimateTimeoutReclaimFee(
     config,
     liveIntention,
     extraCellDeps,
+    (await resolveTimeout(client, liveIntention, config)).dep,
   );
 
   // Header deps are fixed-size; placeholders match real pack+judge hash length

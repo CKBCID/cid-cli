@@ -1,4 +1,4 @@
-import type { Cell, CellDep, Script } from "@ckb-ccc/core";
+import type { Cell, CellDep, OutPointLike, Script } from "@ckb-ccc/core";
 
 /**
  * CID lock script configuration (Type ID reference).
@@ -42,6 +42,8 @@ export interface CidConfig {
    * Cell dep for the CID code cell (required for tx building).
    */
   cidLockDep: CidLockDepConfig;
+  /** Current State Cell for Process-defined timeout checks and reclaim transactions. */
+  processStateOutPoint?: OutPointLike;
 }
 
 /**

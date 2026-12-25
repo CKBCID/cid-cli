@@ -182,8 +182,10 @@ The registry should return your instance. Keep the registry on localhost. Your f
 In your existing frontend, install the [CID SDK](packages/intention-ccc/README.md). Target ES2022 and connect a [CCC wallet](https://docs.ckbccc.com/en/docs/guides/connect-wallets) on CKB Testnet.
 
 ```bash
-npm install @ckb-cid/intention-ccc@0.1.0
+npm install @ckb-cid/intention-ccc
 ```
+
+For a transaction review screen, use the [unsigned builders](packages/intention-ccc/README.md#7-review-an-unsigned-transaction) in SDK 0.1.1 or later.
 
 Use your app’s existing wallet connection. In React with `@ckb-ccc/connector-react`, call `ccc.useSigner()` inside a component under `ccc.Provider`. If there is no signer yet, use `open` from `ccc.useCcc()` to show the wallet selector.
 

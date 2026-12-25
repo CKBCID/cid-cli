@@ -182,6 +182,16 @@ describe("@ckb-cid/intention-ccc utils", () => {
       expect(isStandardXUdt(xudtScript)).toBe(true);
     });
 
+    it("requires the exact testnet xUDT Type deployment", () => {
+      const codeHash = "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb";
+      const args = "0x" + "aa".repeat(32);
+      expect(isStandardXUdt({ codeHash, hashType: "type", args })).toBe(true);
+      for (const hashType of ["data", "data1", "data2"] as const) {
+        expect(isStandardXUdt({ codeHash, hashType, args })).toBe(false);
+      }
+      expect(isStandardXUdt({ codeHash: XUDT_CODE_HASH, hashType: "type", args })).toBe(false);
+    });
+
     it("rejects non-xUDT script", () => {
       const otherScript = ccc.Script.from({
         codeHash: "0x" + "11".repeat(32),

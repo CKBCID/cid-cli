@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
-import { sendIntention, estimateIntentionCost } from "../src/send.js";
+import { buildCompletedIntentionTx, sendIntention, estimateIntentionCost } from "../src/index.js";
 import { signerSkippingSpentCells } from "../src/liveSigner.js";
 import {
   XUDT_AMOUNT_MAX,
@@ -201,6 +201,30 @@ describe("sendIntention validation", () => {
     vi.restoreAllMocks();
   });
 
+  it("prepares the same funded CKB transaction as sendIntention without signing or sending", async () => {
+    const { signer, getFeeRate } = createFundingSigner({});
+    const sign = vi.fn();
+    Object.assign(signer, { signTransaction: sign });
+    const send = vi.spyOn(signer, "sendTransaction");
+    const args = [
+      signer, mockConfig, "0x" + "42".repeat(32), new Uint8Array([1, 2]),
+      300_00000000n, undefined, 2000n,
+    ] as const;
+
+    const tx = await buildCompletedIntentionTx(...args);
+    expect(sign).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(getFeeRate).not.toHaveBeenCalled();
+    expect(tx.inputs.length).toBeGreaterThan(0);
+    expect(tx.outputs[0].capacity).toBe(300_00000000n);
+    expect(await tx.getFee(signer.client)).toBeGreaterThan(0n);
+
+    const result = await sendIntention(...args);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(ccc.Transaction.from(send.mock.calls[0][0]).toBytes()).toEqual(tx.toBytes());
+    expect(result.intentionOutPoint).toEqual({ txHash: result.txHash, index: 0 });
+  });
+
   it("rejects CKB Intention with capacity <= occupied", async () => {
     const signer = createMockSigner();
     const processTypeHash = "0x" + "42".repeat(32);
@@ -399,6 +423,26 @@ describe("sendIntention validation", () => {
         amount: 1n << 128n,
       }),
     ).rejects.toThrow("xUDT amount out of range");
+  });
+
+  it("rejects spent or mismatched CID code cells before funding Type xUDT", async () => {
+    const xUdt = {
+      typeScript: ccc.Script.from({
+        codeHash: "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+        hashType: "type",
+        args: "0xbf906d29291d84b5f274a4388e19ef1875dfcdc7179f4a6e6992732f28cdf3dc",
+      }),
+      amount: 123_456_789n,
+    };
+    for (const build of [sendIntention, estimateIntentionCost]) {
+      const signer = createMockSigner();
+      const run = () => build(signer, mockConfig, "0x" + "42".repeat(32), new Uint8Array(), 500_00000000n, xUdt);
+      // v0.1.4's outpoint is spent after migration. The TYPE_ID stays the same.
+      signer.client.getCellLive = vi.fn().mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ cellOutput: { type: xUdt.typeScript } });
+      await expect(run()).rejects.toThrow("live CID code Cell");
+      await expect(run()).rejects.toThrow("live CID code Cell");
+    }
   });
 
   it("rejects xUDT with wrong code hash", async () => {

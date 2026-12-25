@@ -270,10 +270,41 @@ const reclaimFee = await estimateTimeoutReclaimFee(signer, config, intention);
 console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 ```
 
+### 7. Review an unsigned transaction
+
+Both builders return a `Promise<ccc.Transaction>`. They use the signer's account,
+live cells and transaction preparation, including any witness placeholders.
+Signing and broadcasting remain under the caller's control.
+
+```typescript
+import {
+  buildCompletedIntentionTx,
+  buildTimeoutReclaimTx,
+} from "@ckb-cid/intention-ccc";
+
+// Preview a placement. Pass an xUdt asset after capacity for a token order.
+const placement = await buildCompletedIntentionTx(
+  signer, config, processTypeHash, payloadData, capacity,
+);
+const placementFee = await placement.getFee(signer.client);
+
+// Separately, preview a refund of an existing, expired Intention.
+const refund = await buildTimeoutReclaimTx(
+  signer, { ...config, processStateOutPoint }, intentionCell,
+);
+const refundFee = await refund.getFee(signer.client);
+```
+
+Before signing, refresh the account and live inputs. If rebuilding changes the
+funding, outputs or fee, ask the user to review the new transaction. To submit
+the reviewed transaction, call `signer.sendTransaction(tx)` once. The convenience
+functions `sendIntention` and `reclaimTimeout` each build a fresh transaction.
+
 ## API Reference
 
 ### Send Functions
 
+- `buildCompletedIntentionTx(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)` returns an unsigned transaction with the Intention at output 0, funding inputs, change, dependencies and fee.
 - `sendIntention(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Build and send an Intention cell. `processTypeHash` is the script hash of the Process state cell's TYPE_ID type script. Capacity: CKB must be strictly > occupied; xUDT may equal occupied. `feeRate` defaults to `signer.client.getFeeRate()`.
 - `estimateIntentionCost(signer, config, processTypeHash, payloadData, intentionCapacity, xUdt?, feeRate?)`: Estimate net CKB cost (`intentionCapacity + fee`) by running the same input collection and fee completion as `sendIntention` (no sign/broadcast), including lock cell deps from `prepareTransaction`. Change returned to the signer is not counted. When a separate CKB change cell cannot be funded, residual CKB can be returned in the existing xUDT change cell. `feeRate` defaults to `signer.client.getFeeRate()`.
 
@@ -286,6 +317,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 
 ### Timeout Functions
 
+- `buildTimeoutReclaimTx(signer, config, intentionCell, options?)` returns an unsigned refund with the live Intention, fee inputs, CellDeps and confirmation and tip headers. It enforces the same timeout and ownership checks as `reclaimTimeout`.
 - `reclaimTimeout(signer, config, intentionCell, options?)`: Build and send a timeout_burn transaction. Ensures a pure-capacity input locked by the embedded User Lock is present (not only AnyoneCanPay; typed or data-bearing User Lock cells are rejected).
   - `options.feeRate?: bigint` - Optional fee rate in shannons per KB (default: `signer.client.getFeeRate()`)
   - `options.extraCellDeps?: CellDepLike[]` - Optional cell deps for non-secp user locks
@@ -299,6 +331,7 @@ console.log(`Estimated reclaim fee: ${reclaimFee} shannons`);
 interface CidConfig {
   cidLock: CidLockConfig;
   cidLockDep: CidLockDepConfig;
+  processStateOutPoint?: OutPointLike;
 }
 
 interface IntentionCell {

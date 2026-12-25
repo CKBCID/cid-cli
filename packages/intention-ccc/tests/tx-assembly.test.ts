@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { ccc } from "@ckb-ccc/core";
 import { decodeIntentionCell, isTimeoutReached } from "../src/query.js";
-import { sendIntention } from "../src/send.js";
-import { estimateTimeoutReclaimFee, reclaimTimeout } from "../src/timeout.js";
+import {
+  buildCompletedIntentionTx,
+  buildTimeoutReclaimTx,
+  estimateTimeoutReclaimFee,
+  reclaimTimeout,
+  sendIntention,
+} from "../src/index.js";
 import { XUDT_CODE_HASH, fromCkbScript } from "../src/utils.js";
 import type { CidConfig, IntentionCell } from "../src/types.js";
 import { feeCell as makeFeeCell, intentionOnChain } from "./reclaim-fixture.js";
@@ -150,17 +155,18 @@ describe("Real transaction assembly", () => {
         amount: 1000000n, // Need 1M
       };
 
-      await sendIntention(
+      const args = [
         mockSigner,
         mockConfig,
         "0xaa550aa78a4fc20d91beccf43069edbe0cd487188996e6c9c224fc7798796c16",
         new Uint8Array([1, 2, 3, 4]),
         250_00000000n,
         xUdt,
-      );
-
-      // Verify transaction was captured
-      expect(capturedTx).toBeDefined();
+      ] as const;
+      const unsigned = await buildCompletedIntentionTx(...args);
+      expect(capturedTx).toBeUndefined();
+      await sendIntention(...args);
+      expect(capturedTx!.toBytes()).toEqual(unsigned.toBytes());
       
       const live = ccc.Cell.from({
         cellOutput: capturedTx!.outputs[0],
@@ -407,12 +413,28 @@ describe("Real transaction assembly", () => {
         } finally {
           getFee.mockRestore();
         }
+        await expect(buildTimeoutReclaimTx(mockSigner, config, mockIntention)).rejects.toThrow("need 25 blocks");
         await expect(reclaimTimeout(mockSigner, config, mockIntention)).rejects.toThrow("need 25 blocks");
         expect(capturedTx).toBeUndefined();
         judgeHeight++;
         expect(await isTimeoutReached(mockClient, mockIntention, config)).toBe(true);
       }
-      await reclaimTimeout(mockSigner, config, mockIntention);
+      const sign = vi.fn();
+      Object.assign(mockSigner, { signTransaction: sign });
+      const extraDep = ccc.CellDep.from({
+        outPoint: { txHash: "0x" + "ab".repeat(32), index: 0 },
+        depType: "code",
+      });
+      const options = { feeRate: 2000n, extraCellDeps: [extraDep] };
+      const unsigned = await buildTimeoutReclaimTx(mockSigner, config, mockIntention, options);
+      expect(sign).not.toHaveBeenCalled();
+      expect(capturedTx).toBeUndefined();
+      expect(unsigned.cellDeps.some((dep) => dep.outPoint.eq(extraDep.outPoint))).toBe(true);
+      expect(unsigned.headerDeps).toEqual(["0x" + "aa".repeat(32), "0x" + "ff".repeat(32)]);
+
+      const result = await reclaimTimeout(mockSigner, config, mockIntention, options);
+      expect(result.txHash).toBe("0x" + "bb".repeat(32));
+      expect(capturedTx!.toBytes()).toEqual(unsigned.toBytes());
       expect(capturedTx!.cellDeps.some((dep) =>
         dep.depType === "code" && dep.outPoint.eq(state.outPoint)
       )).toBe(typed);

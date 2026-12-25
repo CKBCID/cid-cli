@@ -144,12 +144,13 @@ async function buildValidatedIntentionOutput(
 }
 
 /**
- * Build the same completed Intention funding transaction that `sendIntention`
- * would sign and broadcast: outputs, CID/xUDT deps, UDT/capacity inputs, fee,
- * change, and signer preparation (including Secp256k1Blake160 cell deps /
- * witnesses via `completeFeeBy` → `prepareTransaction`).
+ * Prepare the transaction used by `sendIntention` without signing or broadcasting.
+ * Takes the same arguments, including the State TYPE_ID script hash, output
+ * capacity in shannons and optional fee rate in shannons per KB.
+ * The signer supplies the User Lock, live funding cells and witness placeholders.
+ * Output 0 is the Intention. Change, dependencies and fees are already included.
  */
-async function buildCompletedIntentionTx(
+export async function buildCompletedIntentionTx(
   signer: ccc.Signer,
   config: CidConfig,
   processTypeHash: string,

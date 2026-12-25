@@ -74,6 +74,24 @@ export async function reclaimTimeout(
   intentionCell: IntentionCell,
   options?: TimeoutReclaimOptions,
 ): Promise<TimeoutReclaimResult> {
+  const tx = await buildTimeoutReclaimTx(signer, config, intentionCell, options);
+  return { txHash: await signer.sendTransaction(tx) };
+}
+
+/**
+ * Prepare the same timeout_burn transaction as `reclaimTimeout` without signing
+ * or broadcasting. The signer must control the embedded User Lock.
+ * Provide the current `config.processStateOutPoint` for Process-defined timeouts.
+ * Checks the live Intention and its confirmation height, then returns the exact
+ * refund with the required headers, script dependencies and fee inputs.
+ * Use `estimateTimeoutReclaimFee` for a quote before the timeout is reached.
+ */
+export async function buildTimeoutReclaimTx(
+  signer: ccc.Signer,
+  config: CidConfig,
+  intentionCell: IntentionCell,
+  options?: TimeoutReclaimOptions,
+): Promise<ccc.Transaction> {
   const { feeRate, extraCellDeps } = options ?? {};
   const client = signer.client;
 
@@ -153,13 +171,7 @@ export async function reclaimTimeout(
   tx.headerDeps.push(tipHeader.hash);
 
   await completeTimeoutReclaimFee(tx, signer, userLock, feeRate);
-
-  // Sign and send
-  const txHash = await signer.sendTransaction(tx);
-
-  return {
-    txHash,
-  };
+  return tx;
 }
 
 async function requireSignerControlsUserLock(

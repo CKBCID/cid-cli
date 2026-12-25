@@ -42,6 +42,7 @@ export {
 
 // Export send functions
 export {
+  buildCompletedIntentionTx,
   sendIntention,
   estimateIntentionCost,
 } from "./send.js";
@@ -59,6 +60,7 @@ export {
 
 // Export timeout functions
 export {
+  buildTimeoutReclaimTx,
   reclaimTimeout,
   estimateTimeoutReclaimFee,
   canReclaimTimeout,

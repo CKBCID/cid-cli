@@ -10,7 +10,7 @@ import {
   ensureSequencerDaemon,
   pidIsAlive,
   readPidFile,
-  sequencerHealth,
+  sequencerStatus,
   startSequencerForeground,
   stopCliStartedSequencer,
 } from "../sequencer/daemon.js";
@@ -60,40 +60,37 @@ export function registerSequencerCommands(parent: Command, getGlobals: () => Glo
 
   seq
     .command("status")
-    .description("Check local cid-backend-daemon health (HTTP /healthz and recorded pid)")
-    .option("--health-url <url>", "health URL", `${DEFAULT_SEQUENCER_HEALTH}/healthz`)
+    .description("Check daemon liveness, readiness and registered Processes")
+    .option(
+      "--health-url <url>",
+      "URL of /healthz or /readyz (both are checked)",
+      `${DEFAULT_SEQUENCER_HEALTH}/healthz`,
+    )
     .option("--api-url <url>", "registry API origin", DEFAULT_SEQUENCER_API)
     .action(async (opts: { healthUrl: string; apiUrl: string }) => {
       const globals = getGlobals();
       const pidInfo = readPidFile();
-      const health = await sequencerHealth(opts.healthUrl);
-      let apiOk = false;
-      let apiDetail = "";
-      try {
-        const res = await fetch(`${opts.apiUrl.replace(/\/$/, "")}/v1/processes`, {
-          signal: AbortSignal.timeout(3000),
-        });
-        apiOk = res.ok;
-        apiDetail = `HTTP ${res.status}`;
-      } catch (err) {
-        apiDetail = err instanceof Error ? err.message : String(err);
-      }
+      const status = await sequencerStatus(opts.healthUrl, opts.apiUrl);
+      const { liveness, readiness, api } = status;
       const running = pidInfo ? pidIsAlive(pidInfo.pid) : false;
       const human = [
         `daemon binary: cid-backend-daemon`,
         `pid file:      ${sequencerPidPath()}${pidInfo ? ` (pid ${pidInfo.pid}${running ? ", alive" : ", not running"})` : " (none — this CLI has not started a daemon)"}`,
-        `health:        ${opts.healthUrl} ${health.ok ? "ok" : "fail"} (${health.status || health.body})`,
-        `api:           ${opts.apiUrl} ${apiOk ? "ok" : "fail"} (${apiDetail})`,
+        `health URL:    ${opts.healthUrl}`,
+        `liveness:      ${liveness.ok ? "ok" : "fail"} (${liveness.status || liveness.body})`,
+        `readiness:     ${readiness.ok ? "ok" : "fail"} (${readiness.status || readiness.body})`,
+        `api:           ${opts.apiUrl} ${api.ok ? "ok" : "fail"} (${api.detail})`,
+        `registered:    ${api.processCount ?? "unknown"}`,
+        `status:        ${status.ok ? "ready" : "not ready"}`,
       ].join("\n");
       printResult(globals, human, {
-        ok: health.ok || apiOk || running,
         command: "sequencer status",
         binary: "cid-backend-daemon",
         pid: pidInfo,
         pidAlive: running,
-        health,
-        api: { ok: apiOk, detail: apiDetail, url: opts.apiUrl },
+        ...status,
       });
+      process.exitCode = status.ok ? 0 : 1;
     });
 
   seq

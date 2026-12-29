@@ -358,7 +358,11 @@ cid sequencer unregister --state-type-id 0x…
 
 ### sequencer status
 
-Checks HTTP `/healthz`, `GET /v1/processes` on the API origin, and the recorded pid.
+Checks `/healthz`, `/readyz` and `GET /v1/processes` in parallel with a three-second timeout per request. Exit status 0 requires HTTP 200 from all three endpoints, probe bodies of `ok` and `ready` respectively, and a nonempty Process list. Redirects and other failures return exit status 1. The recorded pid is diagnostic only.
+
+Pass an HTTP(S) URL ending in `/healthz` or `/readyz` to `--health-url`. Both probes use the same path prefix and query string. A trailing slash is optional.
+
+With `--json`, `ok` reports the overall result. Inspect `liveness`, `readiness` and `api.processCount` to identify the failing check. The existing `health` field reports the result for `--health-url`.
 
 | Option | Default |
 | --- | --- |

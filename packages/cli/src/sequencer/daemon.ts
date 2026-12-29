@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import type { GlobalOpts } from "../config.js";
 import { CliError } from "../util.js";
+import { isTxHashHex } from "../ckb/ckb-cli.js";
 import { sequencerPidPath, cidGlobalDir } from "../ckb/ckb-cli-home.js";
 import {
   DAEMON_INSTALL,
@@ -121,18 +122,85 @@ export function startSequencerForeground(opts: StartSequencerOpts): {
   return { handle, info };
 }
 
-export async function sequencerHealth(url = `${DEFAULT_SEQUENCER_HEALTH}/healthz`): Promise<{
-  ok: boolean;
-  status: number;
-  body: string;
-}> {
+function httpUrl(raw: string, invalid: CliError): URL {
+  let url: URL;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    url = new URL(raw);
+  } catch {
+    throw invalid;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw invalid;
+  return url;
+}
+
+function probeUrl(raw: string): URL {
+  const invalid = new CliError("--health-url must be an HTTP(S) URL ending in /healthz or /readyz");
+  const url = httpUrl(raw, invalid);
+  url.pathname = url.pathname.replace(/\/$/, "");
+  if (!/\/(healthz|readyz)$/.test(url.pathname)) throw invalid;
+  return url;
+}
+
+async function statusRequest(url: string, expectedBody?: string) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(3000), redirect: "manual" });
     const body = await res.text();
-    return { ok: res.ok, status: res.status, body };
+    if (res.status === 200 && expectedBody && body.trim() !== expectedBody) {
+      return { ok: false, status: res.status, body: `unexpected response, expected ${expectedBody}` };
+    }
+    return { ok: res.status === 200, status: res.status, body };
   } catch (err) {
     return { ok: false, status: 0, body: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export async function sequencerHealth(url = `${DEFAULT_SEQUENCER_HEALTH}/healthz`) {
+  const probe = probeUrl(url);
+  return statusRequest(probe.href, probe.pathname.endsWith("/readyz") ? "ready" : "ok");
+}
+
+export async function sequencerStatus(healthUrl: string, apiUrl: string) {
+  // Keep the supplied path prefix and query when probing the sibling endpoint.
+  const sibling = probeUrl(healthUrl);
+  const requestedReady = sibling.pathname.endsWith("/readyz");
+  sibling.pathname = sibling.pathname.replace(/\/[^/]+$/, requestedReady ? "/healthz" : "/readyz");
+  const registryUrl = httpUrl(apiUrl, new CliError("--api-url must be an HTTP(S) URL"));
+  registryUrl.pathname = `${registryUrl.pathname.replace(/\/+$/, "")}/v1/processes`;
+  registryUrl.hash = "";
+  const [health, other, registry] = await Promise.all([
+    sequencerHealth(healthUrl),
+    sequencerHealth(sibling.href),
+    statusRequest(registryUrl.href),
+  ]);
+  const liveness = requestedReady ? other : health;
+  const readiness = requestedReady ? health : other;
+
+  // Older daemons can return 200 from /readyz even with zero registered Processes.
+  let processCount: number | undefined;
+  if (registry.ok) {
+    try {
+      const processes: unknown = JSON.parse(registry.body);
+      if (Array.isArray(processes) && processes.every((p) => isTxHashHex(p?.identity_type_hash))) {
+        processCount = processes.length;
+      }
+    } catch {
+      // An unreadable response cannot establish readiness.
+    }
+  }
+  const api = {
+    ok: registry.ok && processCount !== undefined,
+    detail: registry.status ? `HTTP ${registry.status}` : registry.body,
+    url: apiUrl,
+    processCount,
+  };
+  if (registry.ok && processCount === undefined) api.detail += " (invalid Process list)";
+  return {
+    ok: liveness.ok && readiness.ok && api.ok && (processCount ?? 0) > 0,
+    health, // Compatibility: this is always the response to --health-url.
+    liveness,
+    readiness,
+    api,
+  };
 }
 
 export function stopCliStartedSequencer(): SequencerPidFile {

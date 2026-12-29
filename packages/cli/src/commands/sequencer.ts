@@ -66,7 +66,7 @@ export function registerSequencerCommands(parent: Command, getGlobals: () => Glo
       "URL of /healthz or /readyz (both are checked)",
       `${DEFAULT_SEQUENCER_HEALTH}/healthz`,
     )
-    .option("--api-url <url>", "registry API origin", DEFAULT_SEQUENCER_API)
+    .option("--api-url <url>", "HTTP(S) registry base URL for /v1/processes", DEFAULT_SEQUENCER_API)
     .action(async (opts: { healthUrl: string; apiUrl: string }) => {
       const globals = getGlobals();
       const pidInfo = readPidFile();

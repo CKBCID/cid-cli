@@ -122,18 +122,22 @@ export function startSequencerForeground(opts: StartSequencerOpts): {
   return { handle, info };
 }
 
-function probeUrl(raw: string): URL {
-  const invalid = new CliError("--health-url must be an HTTP(S) URL ending in /healthz or /readyz");
+function httpUrl(raw: string, invalid: CliError): URL {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
     throw invalid;
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw invalid;
+  return url;
+}
+
+function probeUrl(raw: string): URL {
+  const invalid = new CliError("--health-url must be an HTTP(S) URL ending in /healthz or /readyz");
+  const url = httpUrl(raw, invalid);
   url.pathname = url.pathname.replace(/\/$/, "");
-  if (!["http:", "https:"].includes(url.protocol) || !/\/(healthz|readyz)$/.test(url.pathname)) {
-    throw invalid;
-  }
+  if (!/\/(healthz|readyz)$/.test(url.pathname)) throw invalid;
   return url;
 }
 
@@ -160,10 +164,13 @@ export async function sequencerStatus(healthUrl: string, apiUrl: string) {
   const sibling = probeUrl(healthUrl);
   const requestedReady = sibling.pathname.endsWith("/readyz");
   sibling.pathname = sibling.pathname.replace(/\/[^/]+$/, requestedReady ? "/healthz" : "/readyz");
+  const registryUrl = httpUrl(apiUrl, new CliError("--api-url must be an HTTP(S) URL"));
+  registryUrl.pathname = `${registryUrl.pathname.replace(/\/+$/, "")}/v1/processes`;
+  registryUrl.hash = "";
   const [health, other, registry] = await Promise.all([
     sequencerHealth(healthUrl),
     sequencerHealth(sibling.href),
-    statusRequest(`${apiUrl.replace(/\/$/, "")}/v1/processes`),
+    statusRequest(registryUrl.href),
   ]);
   const liveness = requestedReady ? other : health;
   const readiness = requestedReady ? health : other;

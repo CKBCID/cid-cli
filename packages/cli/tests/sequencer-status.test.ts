@@ -10,6 +10,7 @@ import { writePidFile } from "../src/sequencer/daemon.js";
 describe("cid sequencer status", () => {
   let server: Server;
   let origin: string;
+  let apiUrl: string;
   let home: string;
   let responses: Record<string, [number, string, string?]>;
 
@@ -32,6 +33,7 @@ describe("cid sequencer status", () => {
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("expected a TCP listener");
     origin = `http://127.0.0.1:${addr.port}`;
+    apiUrl = `${origin}/registry/`;
   });
 
   afterEach(async () => {
@@ -51,7 +53,7 @@ describe("cid sequencer status", () => {
       await main([
         "node", "cid", "sequencer", "status",
         "--health-url", endpoint.includes("://") ? endpoint : `${origin}/monitor/${endpoint}`,
-        "--api-url", `${origin}/registry/`,
+        "--api-url", apiUrl,
         ...(json ? ["--json"] : []),
       ]);
       const stream = stdout.mock.calls.length ? stdout : stderr;
@@ -103,6 +105,44 @@ describe("cid sequencer status", () => {
     responses["/monitor/healthz?probe=cid"] = [200, " ok\r\n"];
     responses["/monitor/readyz?probe=cid"] = [200, " ready\n"];
     expect(await run("readyz/?probe=cid")).toMatchObject({ exit: 0, output: { ok: true } });
+  });
+
+  it("appends the registry path before the query and ignores the fragment", async () => {
+    apiUrl = `${origin}/registry/?probe=cid#status`;
+    responses["/registry/v1/processes?probe=cid"] = responses["/registry/v1/processes"]!;
+    responses["/registry/v1/processes"] = [404, "missing query"];
+    expect(await run()).toMatchObject({
+      exit: 0,
+      output: { ok: true, api: { url: apiUrl, processCount: 1 } },
+    });
+  });
+
+  it("does not accept a Process list from the base URL instead of the registry", async () => {
+    apiUrl = `${origin}/registry#status`;
+    responses["/registry"] = responses["/registry/v1/processes"]!;
+    responses["/registry/v1/processes"] = [200, "[]"];
+    expect(await run()).toMatchObject({
+      exit: 1, output: { ok: false, api: { ok: true, processCount: 0 } },
+    });
+  });
+
+  it.each(["/registry", "http://[invalid", "file:///tmp/registry"])(
+    "reports an invalid --api-url (%s)",
+    async (value) => {
+      apiUrl = value;
+      expect(await run()).toMatchObject({
+        exit: 1,
+        output: { ok: false, error: expect.stringContaining("--api-url") },
+      });
+    },
+  );
+
+  it("rejects a data URL even if it contains a valid Process list", async () => {
+    apiUrl = `data:application/json,${encodeURIComponent(responses["/registry/v1/processes"]![1])}#`;
+    expect(await run()).toMatchObject({
+      exit: 1,
+      output: { ok: false, error: expect.stringContaining("--api-url") },
+    });
   });
 
   it.each(["stats", "file:///tmp/healthz", "http://[invalid/readyz"])(

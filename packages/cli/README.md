@@ -362,6 +362,8 @@ Checks `/healthz`, `/readyz` and `GET /v1/processes` in parallel with a three-se
 
 Pass an HTTP(S) URL ending in `/healthz` or `/readyz` to `--health-url`. Both probes use the same path prefix and query string. A trailing slash is optional.
 
+Pass the registry's HTTP(S) base URL to `--api-url`. The CLI appends `/v1/processes` to the path, preserves the query string and ignores any fragment. For example, `https://host/registry/?probe=cid` checks `https://host/registry/v1/processes?probe=cid`.
+
 With `--json`, `ok` reports the overall result. Inspect `liveness`, `readiness` and `api.processCount` to identify the failing check. The existing `health` field reports the result for `--health-url`.
 
 | Option | Default |

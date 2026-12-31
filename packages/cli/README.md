@@ -194,7 +194,7 @@ cid --json process new my-process
 
 Creates the directory when it is missing. An existing empty directory is filled. A non-empty directory is refused.
 
-The scaffold includes `AGENTS.md` and SSRI methods `Process.new_context`, `Process.batch`, `Process.handle`, `Process.assemble`, and `Process.init_state` (`handle` replaces the former `filter`). It does not add a payload encoder.
+The scaffold includes `AGENTS.md` and SSRI methods `Process.new_context`, `Process.batch`, `Process.handle`, `Process.assemble`, and `Process.init_state` (`handle` replaces the former `filter`). `Process.handle` / `Process.assemble` take hex-encoded argv (not stdin) and `handle` returns molecule `HandleResult { context, assemble }`. It does not add a payload encoder.
 
 From the generated project root, run `make prepare` once to install the Rust target.
 Use `make check` to run the host policy tests and build the contracts, or run
@@ -205,6 +205,8 @@ missing root Makefile and preserves an existing one.
 ### process init
 
 Initialize Process metadata in the **current directory**: `git init` when the directory is not already a git repo, `AGENTS.md`, and scaffold files that are not already there. Scaffold files that already exist are skipped. An `AGENTS.md` that is missing `Process.init_state` gets that section appended. An existing `ssri.rs` without `Process.init_state` is an error.
+
+If `ssri.rs` is missing and either `cid-protocol` or `cid-intention-filter` pins a different dispatcher revision, init stops before writing files. Update both dependencies to the Git URL and revision shown in the error, then rerun `cid process init`.
 
 ```bash
 cid process init

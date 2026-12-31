@@ -1,7 +1,7 @@
 //! Process-owned deposit + Intention classification policy.
 //!
 //! Scaffolded from the generic CID Process example
-//! (`cid-process-example-policy` in ckb-common-intention-dispatcher).
+//! (`cid-process-example-policy` in ckb-common-intention-dispatch).
 //! Customize these business rules for your Process — protocol / CID impose no
 //! Intention or deposit floor.
 //!

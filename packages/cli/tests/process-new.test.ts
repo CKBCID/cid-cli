@@ -117,18 +117,30 @@ describe("cid process new scaffold", () => {
     expect(ssriRs).toContain("new_context_handler");
     expect(ssriRs).toContain("handle_handler");
     expect(ssriRs).toContain("BatchPlan");
-    expect(ssriRs).toContain("HandleRequest");
+    expect(ssriRs).toContain("HandleResult");
+    expect(ssriRs).toContain("encode_handle_result");
+    expect(ssriRs).toContain("decode_intention_list");
+    expect(ssriRs).toContain("IntentionCell");
+    expect(ssriRs).toContain("args.with_offset(1)");
     expect(ssriRs).toContain("find_process_state");
     expect(ssriRs).toContain("fee_from_tx_molecule_len(sized.as_slice().len() as u64)");
+    expect(ssriRs).not.toContain("HandleRequest");
+    expect(ssriRs).not.toContain("FILTER_STDIN_MAX");
+    expect(ssriRs).not.toContain("read_stdin_capped(FILTER");
     expect(ssriRs).not.toContain("HOST_MERGED_CELL_DEP_RESERVE");
     expect(ssriRs).not.toContain("filter_handler");
     expect(ssriRs).not.toContain("batch_min");
     expect(ssriRs).not.toContain("process_out_point");
     expect(ssriRs).not.toContain("or_else");
+    expect(agents).toContain("argv[1]");
+    expect(agents).toContain("HandleResult");
+    expect(agents).toContain("IntentionList");
+    expect(agents).toContain("confirmation_block_number");
     expect(agents).toContain("host may merge `cell_deps`");
     expect(agents).toContain("only the shortfall");
     expect(agents).not.toContain("submit unchanged");
     expect(agents).not.toContain("Process state OutPoint");
+    expect(agents).not.toContain("Empty stdin is an error");
 
     const classify = readFileSync(join(target, "contracts/demo_process/src/classify.rs"), "utf8");
     expect(classify).toContain("use demo_process_policy::");
@@ -149,6 +161,16 @@ describe("cid process new scaffold", () => {
       .join("\n");
     expect(allText).not.toContain("@ckb-cid/payload-blindbox");
     expect(allText).not.toContain("payload-blindbox");
+  });
+
+  it("stops retaining accepted cells at capacity and lets the host continue scanning", () => {
+    const directory = tempDir();
+    scaffoldProcessProject({ name: "demo", directory });
+    const ssri = readFileSync(join(directory, "contracts/demo/src/ssri.rs"), "utf8");
+    const handle = ssri.match(/pub fn handle_handler\b[\s\S]*?\n\}/)?.[0];
+    expect(handle).not.toContain("IncompatibleBatch");
+    expect(handle).toMatch(/>= MAX_INTENTIONS[^{]*\{\s*break;\s*\}\s*ctx\.selected\.push/);
+    expect(handle).toContain("HandleResult::continue_scan(encode_context(&ctx)?)");
   });
 
   it("runs the project targets from the root even when build/ already exists", () => {

@@ -3,8 +3,8 @@
 Generic **CID Process** project scaffolded by `cid process new`.
 
 Based on the dispatcher example Process
-([`cid_process_example`](https://github.com/CKBCID/ckb-common-intention-dispatcher/tree/main/contracts/cid_process_example)
-+ [`cid-process-example-policy`](https://github.com/CKBCID/ckb-common-intention-dispatcher/tree/main/crates/cid-process-example-policy)).
+([`cid_process_example`](https://github.com/CKBCID/ckb-common-intention-dispatch/tree/main/contracts/cid_process_example)
++ [`cid-process-example-policy`](https://github.com/CKBCID/ckb-common-intention-dispatch/tree/main/crates/cid-process-example-policy)).
 
 ## Layout
 

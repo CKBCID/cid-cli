@@ -1,6 +1,6 @@
 # CID CLI
 
-Use `cid` to build and deploy a **Process** for [Common Intention Dispatch (CID)](https://github.com/CKBCID/ckb-common-intention-dispatcher) on CKB. A Process defines which user requests to accept, how to update its state and what CKB must verify. Users send those requests as **Intentions** from your frontend.
+Use `cid` to build and deploy a **Process** for [Common Intention Dispatch (CID)](https://github.com/CKBCID/ckb-common-intention-dispatch) on CKB. A Process defines which user requests to accept, how to update its state and what CKB must verify. Users send those requests as **Intentions** from your frontend.
 
 [1. Build and deploy a Process](#1-build-and-deploy-a-process) · [2. Run the sequencer](#2-run-the-sequencer-and-register-your-process) · [3. Connect your frontend](#3-connect-your-frontend-with-the-typescript-sdk)
 

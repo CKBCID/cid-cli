@@ -6,7 +6,10 @@ use crate::classify::{
 use crate::host::{self, HostCell};
 use crate::ProcessError;
 use alloc::vec::Vec;
-use cid_intention_filter::{read_capped_from, FILTER_ACCEPTED, FILTER_STDIN_MAX};
+use cid_intention_filter::{
+    decode_intention_list, encode_batch_plan, encode_handle_result, read_capped_from, BatchPlan,
+    HandleResult, IntentionCell, Order, FILTER_ACCEPTED, HANDLE_STDIN_MAX,
+};
 use {{POLICY_CRATE}}::{fee_from_tx_molecule_len, ProcessLockArgs};
 use cid_protocol::{CidArgs, TYPE_ID_CODE_HASH};
 use ckb_cinnabar_verifier::ssri::{SsriArgs, SsriSource};
@@ -19,7 +22,7 @@ use ckb_std::ckb_types::packed::{
 use ckb_std::ckb_types::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// Max Intentions the sequencer may feed this round (scaffold default).
+/// Max Intentions the Process may keep in one round context (scaffold default).
 const MAX_INTENTIONS: u32 = 4;
 /// Intentions per `Process.handle` call (scaffold default).
 const HANDLE_SIZE: u32 = 4;
@@ -31,37 +34,6 @@ const DEFAULT_LOCK_CODE_HASH: [u8; 32] = [
     0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
     0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
 ];
-
-/// Indexer scan order for `Process.batch` (molecule union: Asc = 0, Desc = 1).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub enum Order {
-    Asc,
-    Desc,
-}
-
-/// `Process.batch` stdout — serde_molecule table.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BatchPlan {
-    pub max_intentions: u32,
-    pub order: Order,
-    pub handle_size: u32,
-}
-
-/// One Intention cell as fed to `Process.handle` (packed OutPoint / CellOutput + data).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct IntentionCell {
-    pub out_point: Vec<u8>,
-    pub output: Vec<u8>,
-    pub data: Vec<u8>,
-}
-
-/// `Process.handle` stdin — serde_molecule table.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct HandleRequest {
-    pub context: Vec<u8>,
-    #[serde(with = "serde_molecule::dynvec_serde")]
-    pub intentions: Vec<IntentionCell>,
-}
 
 /// Process-internal round context (opaque to the sequencer; serde_molecule table).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -118,45 +90,60 @@ pub fn batch_handler(
     _src: &SsriSource,
     _args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let plan = BatchPlan {
+    encode_batch_plan(&BatchPlan {
         max_intentions: MAX_INTENTIONS,
         order: Order::Asc,
         handle_size: HANDLE_SIZE,
-    };
-    serde_molecule::to_vec(&plan, false).map_err(|_| ProcessError::ReadFailed)
+    })
+    .map_err(|_| ProcessError::ReadFailed)
 }
 
 /// SSRI handler for `Process.handle` (replaces `Process.filter`).
 ///
-/// Stdin: serde_molecule `HandleRequest` (`context` + Intention array).
-/// Stdout: updated context as raw bytes.
+/// argv[1]: opaque context bytes (hex); argv[2]: molecule
+/// [`cid_intention_filter::IntentionList`] (hex). Stdin is not read.
+/// Stdout: molecule [`HandleResult`] `{ context, assemble }` (`is_struct = false`).
 ///
-/// Classifies each Intention for Process business compliance, appends accepted
-/// cells to the round context, and leaves rejected ones out. Sequencer does not
-/// interpret the selection — assemble decides what to spend. Empty stdin is an
-/// error; an empty intention list still encodes as a non-empty molecule table.
+/// Classifies each Intention for Process business compliance and keeps accepted
+/// cells in context (up to `MAX_INTENTIONS`). Does not use host queries. This
+/// payment Process cannot prove a settlement from a partial scan of later live
+/// Intentions, so it always returns `assemble = 0` and lets the host assemble
+/// after the tick finishes scanning.
 pub fn handle_handler(
     _src: &SsriSource,
-    _args: SsriArgs,
+    args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let raw = read_stdin_capped(FILTER_STDIN_MAX)?;
-    let req: HandleRequest =
-        serde_molecule::from_slice(&raw, false).map_err(|_| ProcessError::ReadFailed)?;
-    let mut ctx = decode_context(&req.context)?;
-    for cell in &req.intentions {
+    let args = args.with_offset(1);
+    if args.len() < 2 {
+        return Err(ProcessError::ReadFailed);
+    }
+    let context_bytes = args
+        .as_bytes(0)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
+    let intentions_raw = args
+        .as_bytes(1)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
+    let intentions =
+        decode_intention_list(&intentions_raw).map_err(|_| ProcessError::ReadFailed)?;
+    let mut ctx = decode_context(&context_bytes)?;
+    for cell in &intentions {
         if classify_packed_intention(&cell.output, &cell.data) == FILTER_ACCEPTED {
-            if (ctx.selected.len() as u32) >= MAX_INTENTIONS {
+            // A full selection is valid even when the host has more chunks to scan.
+            if ctx.selected.len() >= MAX_INTENTIONS as usize {
                 break;
             }
             ctx.selected.push(cell.clone());
         }
     }
-    encode_context(&ctx)
+    encode_handle_result(&HandleResult::continue_scan(encode_context(&ctx)?))
+        .map_err(|_| ProcessError::ReadFailed)
 }
 
 struct IntentionView {
     capacity: u64,
-    lock_args: Vec<u8>,
+    lock: Script,
     data: Vec<u8>,
     type_script: Option<Script>,
     out_point: OutPoint,
@@ -164,7 +151,7 @@ struct IntentionView {
 
 /// SSRI handler for `Process.assemble`.
 ///
-/// Stdin: raw context bytes.
+/// argv[1]: opaque context bytes (hex). Stdin is not read.
 /// Stdout: empty = none (skip this round); otherwise packed molecule `Transaction`.
 ///
 /// Resolves the live Process state via host `get_cells` (TYPE_ID prefix search
@@ -172,10 +159,14 @@ struct IntentionView {
 /// a failed lookup aborts — handle-time bytes are not reused.
 pub fn assemble_handler(
     _src: &SsriSource,
-    _args: SsriArgs,
+    args: SsriArgs,
 ) -> core::result::Result<Vec<u8>, ProcessError> {
-    let raw = read_stdin()?;
-    let ctx = decode_context(&raw)?;
+    let args = args.with_offset(1);
+    let context_bytes = args
+        .as_bytes(0)
+        .map_err(|_| ProcessError::ReadFailed)?
+        .to_vec();
+    let ctx = decode_context(&context_bytes)?;
     if ctx.selected.is_empty() {
         return Ok(Vec::new());
     }
@@ -183,8 +174,7 @@ pub fn assemble_handler(
     // Tip probe so backends exercise header/tip host queries during assemble.
     let _ = host::block_hash(0);
 
-    let count = ctx.selected.len() as u32;
-    if !(1..=MAX_INTENTIONS).contains(&count) {
+    if ctx.selected.len() as u32 > MAX_INTENTIONS {
         return Err(ProcessError::IncompatibleBatch);
     }
 
@@ -226,6 +216,14 @@ pub fn assemble_handler(
         if !expected_cid.matches_intention_lock(&code_hash, hash_type) {
             return Err(ProcessError::CidLockMismatch);
         }
+        // CID permits one input per full lock group. Keep the first live
+        // selection across all handle chunks and leave duplicates unspent.
+        if intentions
+            .iter()
+            .any(|i: &IntentionView| i.lock.as_slice() == lock.as_slice())
+        {
+            continue;
+        }
         let capacity: u64 = item.output.capacity().unpack();
         let type_script = item.output.type_().to_opt();
         let reason = classify_live_intention_excluding(
@@ -242,7 +240,7 @@ pub fn assemble_handler(
         }
         intentions.push(IntentionView {
             capacity,
-            lock_args: lock.args().raw_data().to_vec(),
+            lock,
             data: item.data.clone(),
             type_script,
             out_point: op.clone(),
@@ -385,7 +383,7 @@ fn push_beneficiaries(
     intentions: &[IntentionView],
 ) {
     for intention in intentions {
-        let lock = beneficiary_lock(intention.lock_args.clone());
+        let lock = beneficiary_lock(intention.lock.args().raw_data().to_vec());
         let mut output = CellOutput::new_builder()
             .capacity(intention.capacity)
             .lock(lock);
@@ -407,7 +405,7 @@ fn occupied_capacity_shannons(output: &CellOutput, data_len: usize) -> u64 {
 }
 
 fn read_stdin() -> Result<Vec<u8>, ProcessError> {
-    read_stdin_capped(FILTER_STDIN_MAX)
+    read_stdin_capped(HANDLE_STDIN_MAX)
 }
 
 fn read_stdin_capped(max: usize) -> Result<Vec<u8>, ProcessError> {

@@ -3,9 +3,9 @@
 Guidance for developers and coding agents continuing this CID Process project.
 
 This tree was scaffolded by `cid process new` from the generic example Process in
-[CKBCID/ckb-common-intention-dispatcher](https://github.com/CKBCID/ckb-common-intention-dispatcher)
+[CKBCID/ckb-common-intention-dispatch](https://github.com/CKBCID/ckb-common-intention-dispatch)
 (`contracts/cid_process_example`, `crates/cid-process-example-policy`,
-`docs/process-example-usage.md`). It is **not** the Spore blindbox Process.
+`docs/ssri-backend-interface.md`). It is **not** the Spore blindbox Process.
 
 ## Project layout
 
@@ -51,9 +51,16 @@ cid_code_hash[32] || cid_hash_type[1] || instance_salt[0..]
 Implementations live in `contracts/{{CONTRACT_CRATE}}/src/ssri.rs`.
 
 Wire codecs use **serde_molecule** (`to_vec` / `from_slice` with `is_struct = false`
-for tables). Context bytes that leave the Process as a return value (or enter
-`assemble`) are **raw** — not wrapped in an extra molecule `bytes` / table — so
-the sequencer can pass stdout through unchanged.
+for tables) via `cid-intention-filter` helpers (`encode_batch_plan`,
+`encode_intention_list`, `encode_handle_result`, …). Context bytes that leave
+`Process.new_context` / live inside `HandleResult.context` (and enter
+`assemble` as argv) are **raw** Process-owned bytes — not wrapped in an extra
+molecule table — so the sequencer can forward them unchanged.
+
+`Process.handle` and `Process.assemble` take **hex-encoded argv** arguments
+(Molecule payloads contain `0x00` and cannot round-trip as raw argv). **stdin
+is empty** for those methods and must not be read. `Process.init_state` still
+uses stdin for the instance salt (CLI `cid process state create`).
 
 ### `Process.init_state`
 
@@ -77,26 +84,38 @@ the sequencer can pass stdout through unchanged.
 
 - **stdin:** empty
 - **stdout:** serde_molecule `BatchPlan` table:
-  - `max_intentions: u32` — max Intentions this round
+  - `max_intentions: u32` — max Intentions kept in context this round
   - `order: Order` — `Asc` (0) / `Desc` (1), matching CKB indexer order
-  - `handle_size: u32` — Intentions per `handle` call
+  - `handle_size: u32` — Intentions per `handle` call (throughput, not a
+    tick-level scan cap)
 - **Scaffold default:** `max_intentions = 4`, `order = Asc`, `handle_size = 4`
 
 ### `Process.handle`
 
-- **stdin:** serde_molecule `HandleRequest` table
-  (`context: Bytes` + `intentions: dynvec` of `IntentionCell`)
-- **stdout:** updated context as raw bytes
+- **argv:** `argv[0]` is the hex SSRI method id; parameters are hex-encoded
+  argv slots:
+  - `argv[1]` — current opaque context bytes
+  - `argv[2]` — molecule `IntentionList` (single-field table wrapping a dynvec
+    of `IntentionCell { out_point, output, data, confirmation_block_number }`)
+  - **stdin is empty** and is not read
+- **stdout:** molecule table `HandleResult { context: Bytes, assemble: u8 }`
+  (`is_struct = false`). Helpers: `encode_handle_result` /
+  `decode_handle_result`.
+  - `assemble = 0`: continue scanning
+  - `assemble = 1`: scan unfinished, but context may enter Assemble now
+  - any other `assemble` value is invalid
 - **Semantics:** Process classifies / selects Intentions and updates context.
   The sequencer is only an engine — it feeds cells and forwards context; it
-  does **not** run business classification. Empty stdin is an error; an empty
-  intention list still has a molecule encoding.
-- Each `IntentionCell` is `{ out_point, output, data }` (packed molecule
-  OutPoint / CellOutput + cell data).
+  does **not** run business classification. After a full scan the host
+  assembles even if every handle returned `assemble = 0`. The scaffold always
+  returns `assemble = 0`.
+- `confirmation_block_number` is the height that confirmed the Intention cell
+  (first-order time when payload `order_time` is 0). The sequencer must feed
+  it from indexer metadata — never a hardcoded zero.
 
 ### `Process.assemble`
 
-- **stdin:** raw context bytes
+- **argv:** `argv[1]` — final opaque context bytes (hex); stdin is not read
 - **stdout:** empty = **none** (skip this round); otherwise complete molecule
   `Transaction` (`inputs`, `outputs`, `outputs_data`, `cell_deps`,
   `header_deps`, `witnesses`)

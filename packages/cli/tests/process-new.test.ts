@@ -163,6 +163,16 @@ describe("cid process new scaffold", () => {
     expect(allText).not.toContain("payload-blindbox");
   });
 
+  it("stops retaining accepted cells at capacity and lets the host continue scanning", () => {
+    const directory = tempDir();
+    scaffoldProcessProject({ name: "demo", directory });
+    const ssri = readFileSync(join(directory, "contracts/demo/src/ssri.rs"), "utf8");
+    const handle = ssri.match(/pub fn handle_handler\b[\s\S]*?\n\}/)?.[0];
+    expect(handle).not.toContain("IncompatibleBatch");
+    expect(handle).toMatch(/>= MAX_INTENTIONS[^{]*\{\s*break;\s*\}\s*ctx\.selected\.push/);
+    expect(handle).toContain("HandleResult::continue_scan(encode_context(&ctx)?)");
+  });
+
   it("runs the project targets from the root even when build/ already exists", () => {
     const target = join(tempDir(), "with spaces");
     scaffoldProcessProject({ name: "my-process", directory: target });

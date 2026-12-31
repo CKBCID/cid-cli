@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,7 +14,8 @@ import { setSpawnFn } from "../src/tools.js";
 import { loadProcessElf } from "../src/ckb/state-tx.js";
 import { TYPE_ID_CODE_HASH_HEX } from "../src/ckb/type-id.js";
 import { detectExistingProcessName, runProcessInit } from "../src/scaffold/process-init.js";
-import { scaffoldProcessProject } from "../src/scaffold/process-new.js";
+import { DISPATCHER_REV, scaffoldProcessProject } from "../src/scaffold/process-new.js";
+import { autoPrompter } from "../src/io.js";
 import {
   isSupportedNativePlatform,
   nativePlatformKey,
@@ -212,7 +213,63 @@ describe("loadProcessElf prefers live deployment code", () => {
   });
 });
 
-describe("process init reuses existing project identity", () => {
+describe("process init with an existing scaffold", () => {
+  const previousRev = "f396cb9d77fcf38aa05bca0bf96ea9bd6ce61b2c";
+
+  it("requires migrating old dispatcher pins before restoring a missing ssri.rs", async () => {
+    const cwd = tempDir();
+    scaffoldProcessProject({ name: "demo", directory: cwd });
+    const cargo = join(cwd, "Cargo.toml");
+    const handler = join(cwd, "contracts/demo/src/ssri.rs");
+    const current = readFileSync(cargo, "utf8");
+    const previous = current.replaceAll(DISPATCHER_REV, previousRev)
+      .replaceAll("ckb-common-intention-dispatch", "ckb-common-intention-dispatcher");
+    writeFileSync(cargo, previous);
+    rmSync(handler);
+    rmSync(join(cwd, "AGENTS.md"));
+    const init = () => runProcessInit({ cwd, auto: true, prompter: autoPrompter() });
+
+    await expect(init()).rejects.toThrow(
+      new RegExp(`Cargo\\.toml.*${previousRev}.*cid-protocol.*cid-intention-filter.*${DISPATCHER_REV}.*cid process init`),
+    );
+    expect(readFileSync(cargo, "utf8")).toBe(previous);
+    expect(existsSync(handler)).toBe(false);
+    expect(existsSync(join(cwd, "AGENTS.md"))).toBe(false);
+
+    writeFileSync(cargo, current);
+    await init();
+    expect(readFileSync(handler, "utf8")).toContain("encode_handle_result");
+  });
+
+  it("checks a direct filter pin even when the workspace pins are current", async () => {
+    const cwd = tempDir();
+    scaffoldProcessProject({ name: "demo", directory: cwd });
+    const cargo = join(cwd, "contracts/demo/Cargo.toml");
+    const manifest = readFileSync(cargo, "utf8").replace("cid-intention-filter = { workspace = true }", "");
+    writeFileSync(cargo, `${manifest}
+[dependencies.cid-intention-filter]
+git = 'https://github.com/CKBCID/ckb-common-intention-dispatch'
+rev = '${previousRev}'
+`);
+    rmSync(join(cwd, "contracts/demo/src/ssri.rs"));
+    await expect(runProcessInit({ cwd, auto: true, prompter: autoPrompter() })).rejects.toThrow(
+      /contracts\/demo\/Cargo\.toml.*cid-intention-filter/,
+    );
+  });
+
+  it("leaves an existing handler and its old dispatcher pins alone", async () => {
+    const cwd = tempDir();
+    scaffoldProcessProject({ name: "demo", directory: cwd });
+    const cargo = join(cwd, "Cargo.toml");
+    const handler = join(cwd, "contracts/demo/src/ssri.rs");
+    const previous = readFileSync(cargo, "utf8").replaceAll(DISPATCHER_REV, previousRev);
+    writeFileSync(cargo, previous);
+    writeFileSync(handler, "// Process.init_state and custom handlers");
+    await runProcessInit({ cwd, auto: true, prompter: autoPrompter() });
+    expect(readFileSync(cargo, "utf8")).toBe(previous);
+    expect(readFileSync(handler, "utf8")).toBe("// Process.init_state and custom handlers");
+  });
+
   it("detects the scaffold name from Cargo.toml / contracts, not the directory name", async () => {
     const parent = tempDir();
     const spaced = join(parent, "with spaces");

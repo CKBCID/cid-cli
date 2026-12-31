@@ -8,9 +8,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { parse as parseToml } from "@iarna/toml";
 import type { Prompter } from "../io.js";
 import { CliError } from "../util.js";
 import {
+  DISPATCHER_REV,
   applyPlaceholders,
   listFilesRecursive,
   processTemplateVars,
@@ -139,6 +141,40 @@ function assertExistingSsriHasInitState(cwd: string): void {
   }
 }
 
+type CargoDependencies = Record<string, { workspace?: boolean; rev?: string }>;
+
+function readManifest(path: string): {
+  workspace?: { dependencies?: CargoDependencies };
+  dependencies?: CargoDependencies;
+} {
+  if (!existsSync(path)) return {};
+  try {
+    return parseToml(readFileSync(path, "utf8"));
+  } catch (err) {
+    throw new CliError(`Cannot check dispatcher dependencies in ${path}: ${err}`);
+  }
+}
+
+function assertHandlerDependencies(cwd: string, contractCrate: string): void {
+  const contractPath = `contracts/${contractCrate}/Cargo.toml`;
+  const workspace = readManifest(join(cwd, "Cargo.toml")).workspace?.dependencies;
+  const contract = readManifest(join(cwd, contractPath)).dependencies;
+  for (const name of ["cid-protocol", "cid-intention-filter"]) {
+    // The generated contract inherits both dependencies from the workspace.
+    const direct = contract?.[name];
+    const inherited = !direct || direct.workspace;
+    const rev = (inherited ? workspace?.[name] : direct)?.rev;
+    if (rev && rev !== DISPATCHER_REV) {
+      throw new CliError(
+        `${inherited ? "Cargo.toml" : contractPath} pins ${name} to ${rev}. ` +
+          "Before generating ssri.rs with HandleResult, update cid-protocol and cid-intention-filter " +
+          `to git = "https://github.com/CKBCID/ckb-common-intention-dispatch", rev = "${DISPATCHER_REV}", ` +
+          "then rerun `cid process init`.",
+      );
+    }
+  }
+}
+
 function agentsSupplement(existing: string, rendered: string): string {
   if (existing.includes(INIT_STATE_NEEDLE)) {
     return existing;
@@ -209,6 +245,9 @@ export function planProcessInit(opts: {
     const dest = join(opts.cwd, mapped);
     if (existsSync(dest)) {
       continue;
+    }
+    if (rel === "contracts/process/src/ssri.rs") {
+      assertHandlerDependencies(opts.cwd, contractCrate);
     }
     items.push({
       id: `file:${mapped}`,

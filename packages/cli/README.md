@@ -206,6 +206,8 @@ missing root Makefile and preserves an existing one.
 
 Initialize Process metadata in the **current directory**: `git init` when the directory is not already a git repo, `AGENTS.md`, and scaffold files that are not already there. Scaffold files that already exist are skipped. An `AGENTS.md` that is missing `Process.init_state` gets that section appended. An existing `ssri.rs` without `Process.init_state` is an error.
 
+If `ssri.rs` is missing and either `cid-protocol` or `cid-intention-filter` pins a different dispatcher revision, init stops before writing files. Update both dependencies to the Git URL and revision shown in the error, then rerun `cid process init`.
+
 ```bash
 cid process init
 cid process init --name my-process

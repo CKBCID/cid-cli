@@ -129,10 +129,11 @@ pub fn handle_handler(
         decode_intention_list(&intentions_raw).map_err(|_| ProcessError::ReadFailed)?;
     let mut ctx = decode_context(&context_bytes)?;
     for cell in &intentions {
-        if ctx.selected.len() as u32 >= MAX_INTENTIONS {
-            return Err(ProcessError::IncompatibleBatch);
-        }
         if classify_packed_intention(&cell.output, &cell.data) == FILTER_ACCEPTED {
+            // A full selection is valid even when the host has more chunks to scan.
+            if ctx.selected.len() >= MAX_INTENTIONS as usize {
+                break;
+            }
             ctx.selected.push(cell.clone());
         }
     }

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { CliError } from "../util.js";
 
 /** Dispatcher commit the scaffold pins for cid-protocol / cid-intention-filter. */
-export const DISPATCHER_REV = "f396cb9d77fcf38aa05bca0bf96ea9bd6ce61b2c";
+export const DISPATCHER_REV = "9a7a29cde51e2d876824ff0572b0ddb742f334bd";
 
 export interface ProcessNewOptions {
   /** Process package / project name from the CLI argument. */
